@@ -11,7 +11,13 @@ package = false
 exclude-newer = "7 days"
 # Semgrep pins mcp 1.29.0, which has advisories (fixed in 1.30.0). Scentry never runs
 # Semgrep's MCP server or client; this keeps the scanners' locks free of them anyway.
-override-dependencies = ["mcp==1.30.0"]
+# And it keeps wcmatch below 9 (to 1.187.0 at least), whose matching of names against
+# patterns of several stars takes polynomial time (CVE-2026-132276, fixed in 11.2).
+# Semgrep matches each scanned file's path, from someone else's repository, against
+# its rules' paths (made "**/a/**"): a crafted path could stall a scan until its time
+# runs out. It calls only glob.globmatch(path, pattern, GLOBSTAR | DOTGLOB), which the
+# newer releases keep.
+override-dependencies = ["mcp==1.30.0", "wcmatch>=11.2"]
 # Linux only, and wheels for both image architectures must exist.
 environments = ["sys_platform == 'linux'"]
 required-environments = [
