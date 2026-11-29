@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import math
 import tempfile
 from functools import lru_cache
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import Field
+from pydantic import Field, PrivateAttr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -89,6 +90,9 @@ class Settings(BaseSettings):
     # BORK), and when its Exposure is this or higher: high (Needs a leash), medium (Needs
     # training as well) or none (only threats).
     notify_exposure: Literal["medium", "high", "none"] = "high"
+    # A number here is SCENTRY_NOTIFY_SCORE_BELOW's, kept when the variable was renamed:
+    # it is read as a level (level_for_score), and the notifier warns.
+    _notify_score_was: str | None = PrivateAttr(default=None)
     notify_min_severity: Literal["critical", "high", "medium", "low"] = "high"  # my code
     notify_clean_updates: bool = False  # also announce offered updates that look fine
     notify_failures: bool = True  # a target whose scans start failing
@@ -115,6 +119,37 @@ class Settings(BaseSettings):
     # Each service also keeps its messages in the database, to search in one place. The
     # web service clears out those older than this (days).
     log_days: int = 14
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _read_an_old_score(cls, data: Any, handler: Any) -> Settings:
+        was = data.get("notify_exposure") if isinstance(data, dict) else None
+        level = level_for_score(was)
+        if level is not None:
+            data = {**data, "notify_exposure": level}
+        settings = handler(data)
+        settings._notify_score_was = str(was).strip() if level is not None else None
+        return settings
+
+    @property
+    def notify_score_was(self) -> str | None:
+        """The score SCENTRY_NOTIFY_EXPOSURE was given, when it was given one."""
+        return self._notify_score_was
+
+
+def level_for_score(value: Any) -> str | None:
+    """The Exposure level for a score threshold from before Barkley 0.15 (announce an app
+    scoring below it), as migration 0014 read a target's own: 90 or more is medium, 40
+    or less none (threats only), anything between high. None: not a number."""
+    if isinstance(value, bool) or not isinstance(value, str | int | float):
+        return None
+    try:
+        score = float(value)
+    except ValueError:
+        return None
+    if math.isnan(score):
+        return None
+    return "medium" if score >= 90 else "none" if score <= 40 else "high"
 
 
 @lru_cache

@@ -545,6 +545,11 @@ def main(settings: Settings | None = None) -> None:
     settings = settings or get_settings()
     db.configure(settings.database_url)
     logs.install("notify", settings)
+    if settings.notify_score_was is not None:
+        log.warning("SCENTRY_NOTIFY_EXPOSURE is %s, a score from before Barkley 0.15: read as "
+                    "%s (90 or more is medium, 40 or less none, anything between high). "
+                    "Set it to high, medium or none.",
+                    settings.notify_score_was, settings.notify_exposure)  # fmt: skip
     sender = Sender(settings.notify_urls)
     if sender.invalid:
         log.error("%s of the notification URLs couldn't be read and are ignored",

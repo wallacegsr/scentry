@@ -369,3 +369,44 @@ def test_test_message_and_hass_outage(session, settings, receiver):
     session.get(HassSync, 1).error = None
     notify.run_once(session, sender, settings, later + 2 * MIN)
     assert (state.hass_failing_since, state.hass_alerted) == (None, False)
+
+
+def test_an_old_score_threshold_is_read_as_an_exposure_level(monkeypatch):
+    """SCENTRY_NOTIFY_SCORE_BELOW renamed with its number kept: read as a target's own
+    threshold was in migration 0014, never a notifier that won't start."""
+    cases = [("75", "high"), ("89.5", "high"), ("90", "medium"), ("100", "medium"),
+             ("40", "none"), (" 10 ", "none")]  # fmt: skip
+    for score, level in cases:
+        monkeypatch.setenv("SCENTRY_NOTIFY_EXPOSURE", score)
+        s = Settings(_env_file=None)
+        assert (s.notify_exposure, s.notify_score_was) == (level, score.strip())
+    monkeypatch.setenv("SCENTRY_NOTIFY_EXPOSURE", "medium")
+    assert Settings(_env_file=None).notify_score_was is None
+    for bad in ("hi", "nan"):
+        monkeypatch.setenv("SCENTRY_NOTIFY_EXPOSURE", bad)
+        with pytest.raises(ValueError, match="notify_exposure"):
+            Settings(_env_file=None)
+    monkeypatch.delenv("SCENTRY_NOTIFY_EXPOSURE")
+    assert Settings(_env_file=None, notify_exposure=95).notify_exposure == "medium"
+    assert Settings(_env_file=None).notify_score_was is None
+
+
+class _Stop(Exception):
+    pass
+
+
+def _stop(seconds):
+    raise _Stop
+
+
+def test_the_notifier_warns_about_an_old_score(settings, monkeypatch, caplog):
+    old = settings.model_copy()
+    old._notify_score_was, old.notify_exposure = "75", "high"
+    monkeypatch.setattr(notify.logs, "install", lambda service, s: None)
+    monkeypatch.setattr(notify.time, "sleep", _stop)
+    with pytest.raises(_Stop):
+        notify.main(old)  # no URLs: it starts, then idles
+    assert "SCENTRY_NOTIFY_EXPOSURE is 75, a score from before Barkley 0.15: read as high" in (
+        caplog.text)
+    with db.SessionLocal() as s:
+        assert notify.state_row(s).defaults["exposure"] == "high"  # shown in the portal

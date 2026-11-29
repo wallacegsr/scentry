@@ -387,6 +387,11 @@ These are the defaults. A target's page has **Notifications**, where it can be m
 given its own Exposure level, severity, offered-update and failure settings; anything
 left blank follows the default.
 
+`SCENTRY_NOTIFY_EXPOSURE` replaced `SCENTRY_NOTIFY_SCORE_BELOW`. A score left in it from
+the old variable is read as a level, as a target's own threshold was: 90 or more is
+medium, 40 or less none, anything between high. The notifier's log says so, until it's
+set to high, medium or none.
+
 A result is announced once: a weekly rescan with the same result stays quiet, unless
 the readings get worse (a new advisory, say), or a repository's findings are new.
 An app Barkley couldn't give readings for counts as a failing scan. Messages are digests. The notifier
