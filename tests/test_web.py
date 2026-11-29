@@ -393,6 +393,10 @@ def test_grade_breakdown(client):
     tid = _owned_with_findings()
     page = " ".join(client.get(f"/targets/{tid}", auth=AUTH).text.split())
     assert "100 − 25 = 75, capped at 69 (an open critical: D at best)" in page
+    # Each problem opens its findings, and the page's parts are a link away at the top.
+    assert '<a href="?q=eval#findings">' in page
+    assert page.index('class="jump"') < page.index('id="grade"')
+    assert '<a href="#grade">Grade</a>' in page and '<a href="#scans">Scans</a>' in page
     data = json.loads(client.get(f"/targets/{tid}/export.json", auth=AUTH).text)
     assert [(i["rule_id"], i["deduction"]) for i in data["target"]["grade_issues"]] == [
         ("eval", 25)]  # fmt: skip

@@ -276,6 +276,44 @@ def test_the_portal(settings):
         assert session.query(AiNote).count() == 0
 
 
+def test_the_review_is_on_the_targets_page(settings):
+    """The review of the scan a target is graded by is on the target's page, a link away
+    at the top: not only on that scan's page, reached from the bottom of a long list."""
+    from scentry.web.app import create_app
+
+    client = TestClient(create_app(settings), follow_redirects=False)
+    auth = ("admin", "pw")
+    with db.SessionLocal() as session:
+        f = owned_finding(session)
+        tid, sid = f.target_id, f.last_seen_scan_id
+    page = client.get(f"/targets/{tid}", auth=auth).text
+    assert 'id="review"' not in page and 'href="#review"' not in page  # AI is off
+    assert 'href="#findings"' in page and f'<a href="/scans/{sid}">scan {sid}</a>' in page
+
+    with db.SessionLocal() as session:
+        state = ai.state_row(session)
+        state.configured, state.model, state.seen_at, state.daily_limit = (
+            True, "claude-opus-5-5", utcnow(), 50)  # fmt: skip
+        session.commit()
+    page = client.get(f"/targets/{tid}", auth=auth).text
+    assert 'id="review"' in page and 'href="#review"' in page and "Review with Claude" in page
+    assert f'action="/scans/{sid}/review?back=target"' in page
+    r = client.post(f"/scans/{sid}/review?back=target", auth=auth)
+    assert r.status_code == 303 and r.headers["location"] == f"/targets/{tid}#review"
+    page = client.get(f"/targets/{tid}", auth=auth).text
+    assert "the answer appears here" in page and 'http-equiv="refresh"' in page
+
+    with db.SessionLocal() as session:
+        note = ai.note_for(session, "scan", sid)
+        note.status, note.model, note.finished_at = "done", "claude-opus-5-5", utcnow()
+        note.result = {"overview": "Mostly fine.", "advice": "Keep it.", "noise": [],
+                       "priorities": [{"title": "Shell injection", "why": "It is real."}]}
+        session.commit()
+    page = client.get(f"/targets/{tid}", auth=auth).text
+    assert "Mostly fine." in page and "Ask again" in page and 'http-equiv="refresh"' not in page
+    assert page.index('id="review"') < page.index('id="findings"') < page.index('id="scans"')
+
+
 def test_whose_code_the_question_says_it_is(session):
     """Someone else's repository is explained to a person deciding whether to use it, not
     to its owner: they can't change it."""

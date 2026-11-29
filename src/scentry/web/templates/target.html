@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import icon, choice, grade, result, sev, since, when, th, search, modal_head, export_button, export_dialog, look_switch, sort_by %}
+{% from "_macros.html" import icon, ai_note, choice, grade, result, sev, since, when, th, search, modal_head, export_button, export_dialog, look_switch, sort_by %}
 {% from "_app.html" import sections, popularity %}
 {% block title %}{{ target.name }} · Scentry{% endblock %}
 {% block main %}
@@ -52,7 +52,8 @@
   <div class="tile"><div class="k">Suppressed</div><div class="v">{{ counts.get("suppressed", 0) }}</div></div>
   <div class="tile"><div class="k">Fixed</div><div class="v">{{ counts.get("fixed", 0) }}</div></div>
   <div class="tile"><div class="k">Last scan</div><div class="v small">{% set last = target.scans[0] if target.scans else none %}
-    {%- if last %}{{ result(last, progress.get(last.id)) }}{% if last.finished_at %}<div class="muted small">{{ since(last.finished_at, now) }}</div>{% endif %}{% else %}<span class="muted">never</span>{% endif %}</div></div>
+    {%- if last %}{{ result(last, progress.get(last.id)) }}<div class="muted small"><a href="/scans/{{ last.id }}">scan {{ last.id }}</a>
+      {%- if last.finished_at %} · {{ since(last.finished_at, now) }}{% endif %}</div>{% else %}<span class="muted">never</span>{% endif %}</div></div>
   {% if target.origin == "hacs" and target.update_offered %}
   <div class="tile"><div class="k">Update offered</div><div class="v small mono">{{ target.available_version }}</div></div>
   {% endif %}
@@ -66,6 +67,17 @@
   {% if target.head_error %}<span class="error-text">{{ target.head_error }}</span>{% endif %}
 {% else %}New commits aren't scanned; only {% if target.interval_hours %}{{ target.interval_hours|every }} and {% endif %}when you ask.{% endif %}</p>
 {% endif %}
+
+{% set reviewing = reviewed and (ai_on or review) %}
+<nav class="jump" aria-label="On this page">
+  {% if graded and target.profile == "ha" %}<a href="#readings">Threat and Exposure</a>{% endif %}
+  {% if why is not none and latest %}<a href="#grade">Grade</a>{% endif %}
+  {% if reviewing %}<a href="#review">{{ icon("spark", 14) }} Review{% if review and review.status == "done" %} <span class="muted">ready</span>{% endif %}</a>{% endif %}
+  <a href="#findings">Findings <span class="muted">{{ counts.get("open", 0) }} open</span></a>
+  {% if rules %}<a href="#rules">Suppressed rules</a>{% endif %}
+  {% if app %}<a href="#data-flow">The app</a>{% endif %}
+  <a href="#scans">Scans</a>
+</nav>
 
 {% if graded and target.profile == "ha" %}{% set g = graded|shown %}
 <section class="card" id="readings">
@@ -103,7 +115,7 @@
     {% for i in why_table.rows %}
       <tr>
         <td>{{ sev(i.severity) }}</td>
-        <td>{{ i.title }}<div class="sub">{{ i.scanner }}: {{ i.rule_id }}
+        <td><a href="?q={{ i.rule_id|urlencode }}#findings">{{ i.title }}</a><div class="sub">{{ i.scanner }}: {{ i.rule_id }}
           {%- for a in i.also %} · also {{ a }}{% endfor %}</div></td>
         <td class="num">{{ i.count }}</td>
         <td class="num">−{{ i.deduction }}</td>
@@ -117,6 +129,18 @@
   {% else %}
   <div class="card-body"><p class="muted small">No open findings{% if not latest.complete %}; capped at 89 because a scanner didn't finish{% endif %}.</p></div>
   {% endif %}
+</section>
+{% endif %}
+
+{% if reviewing %}
+<section class="card" id="review">
+  <div class="card-head"><h2>{{ icon("spark", 16) }} Review</h2>
+    <span class="muted small">of <a href="/scans/{{ reviewed.id }}">scan {{ reviewed.id }}</a>{% if reviewed.ref %}, {{ reviewed.ref }}{% endif %}{% if reviewed.finished_at %}, {{ since(reviewed.finished_at, now) }}{% endif %}</span></div>
+  <div class="card-body">
+    {{ ai_note(review, "/scans/" ~ reviewed.id ~ "/review?back=target", ai_on, ai_limit, "Review with " ~ ai_name, ai_name) }}
+    {% if ai_on and not review %}<p class="muted small">{{ ai_name }} reads what the scanners recorded about this scan (findings,
+      messages and the short code excerpts kept with them) and says what matters most. Nothing is sent until you ask.</p>{% endif %}
+  </div>
 </section>
 {% endif %}
 
@@ -142,7 +166,45 @@
       Search first to tick one kind: a rule's name, a file, a scanner.</span>
   </form>
   {% endif %}
-  {% if look == "cards" %}
+  {% if look == "rules" %}
+  {{ sort_by(table, [("severity", "Severity"), ("title", "Problem"), ("where", "Where"), ("scanner", "Scanner"), ("seen", "First seen"), ("last", "Last seen")]) }}
+  {% if rule_groups %}
+  {# A short list opens every rule; a long one shows the rules, each opening to its places. #}
+  {% set open_all = table.rows|length <= 12 %}
+  <ul class="rule-groups">
+    {% for g in rule_groups %}{% set n = g.rows|length %}{% set r = said.get(g.rows[0].id) %}
+    {% set explained = g.rows|selectattr("id", "in", done_notes)|list|length %}
+    <li><details class="rule-group"{% if open_all %} open{% endif %}>
+      <summary>
+        <span class="rg-head">{{ sev(g.severity) }}<span class="name">{{ r.title if r else g.title }}</span>
+          <span class="rg-count">{{ n }} {{ "place" if n == 1 else "places" }}</span></span>
+        <span class="sub">{{ g.scanner }}: {{ g.rule_id }}
+          {%- if explained %} · <span class="pill accent">{{ icon("spark", 12) }} {{ explained }} explained</span>{% endif %}</span>
+      </summary>
+      <div class="rg-body">
+        {% if g.rows[0].message %}<p class="small fc-text">{{ g.rows[0].message|truncate(220) }}</p>{% endif %}
+        {% if picking and n > 1 %}<p class="small"><a href="/targets/{{ target.id }}/suppress?{% for f in g.rows %}ids={{ f.id }}{% if not loop.last %}&amp;{% endif %}{% endfor %}">Suppress all {{ n }}…</a></p>{% endif %}
+        <ul class="places">
+          {% for f in g.rows %}
+          <li>
+            {% if picking %}<input type="checkbox" name="ids" value="{{ f.id }}" form="pick"
+              aria-label="Tick {{ f.title }}{% if f.file %} in {{ f.file }}{% endif %}" {% if ticked %}checked{% endif %}>{% endif %}
+            <a class="mono small" href="/findings/{{ f.id }}">{% if f.file %}{{ f.file }}{% if f.line %}:{{ f.line }}{% endif %}{% else %}the finding{% endif %}</a>
+            {% if f.same_as is not none %}<span class="pill">same vulnerability</span>{% endif %}
+            {% if f.id in done_notes %}<span class="pill accent">{{ icon("spark", 12) }} explained</span>{% endif %}
+            {% if f.status == "suppressed" %}<span class="sub">{{ (f.suppression_reason or "")|replace("_", " ")|capitalize }}: {{ f.suppression_note }}
+              {%- if rules.get(f.rule_suppression_id) %} · the rule, in <span class="mono">{{ rules[f.rule_suppression_id].pattern }}</span>{% endif %}</span>{% endif %}
+          </li>
+          {% endfor %}
+        </ul>
+      </div>
+    </details></li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <div class="card-body"><p class="empty">{% if table.q %}Nothing matches.{% else %}No {{ status }} findings.{% endif %}</p></div>
+  {% endif %}
+  {% elif look == "cards" %}
   {{ sort_by(table, [("severity", "Severity"), ("title", "Problem"), ("where", "Where"), ("scanner", "Scanner"), ("seen", "First seen"), ("last", "Last seen")]) }}
   {% if table.rows %}
   <ul class="finding-cards">

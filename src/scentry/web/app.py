@@ -73,17 +73,21 @@ CSP = (
 )
 
 
-LOOKS = ("cards", "table")
+# How a list can be shown: targets as cards or a table; findings also grouped by rule (one
+# row per rule, opening to its places). And how each is shown until someone chooses.
+LOOKS = {"targets": ("cards", "table"), "findings": ("rules", "cards", "table")}
+DEFAULT_LOOK = {"targets": "table", "findings": "rules"}
 
 
 def chosen_look(request: Request, what: str) -> tuple[str, bool]:
-    """Cards or a table for a list ("targets" or "findings"): what the link asked for, else
-    what was last chosen (a cookie), else a table. True when the link asked."""
+    """How to show a list ("targets" or "findings"): what the link asked for, else what
+    was last chosen (a cookie), else its default. True when the link asked."""
+    looks = LOOKS[what]
     asked = request.query_params.get("view")
-    if asked in LOOKS:
+    if asked in looks:
         return asked, True
     saved = request.cookies.get(f"scentry_{what}_view")
-    return (saved if saved in LOOKS else "table"), False
+    return (saved if saved in looks else DEFAULT_LOOK[what]), False
 
 
 def remember_look(response: Response, request: Request, what: str, look: str) -> Response:
@@ -93,11 +97,37 @@ def remember_look(response: Response, request: Request, what: str, look: str) ->
     return response
 
 
-def look_links(request: Request, anchor: str) -> dict[str, str]:
-    """The same page as cards or as a table, sorted and searched as it is."""
+def look_links(request: Request, what: str) -> dict[str, str]:
+    """The same page in each of the list's looks, sorted and searched as it is."""
     keep = [(k, v) for k, v in request.query_params.multi_items()
             if k != "view" and k not in ONCE]  # fmt: skip
-    return {look: f"?{urlencode([*keep, ('view', look)])}#{anchor}" for look in LOOKS}
+    return {look: f"?{urlencode([*keep, ('view', look)])}#{what}" for look in LOOKS[what]}
+
+
+@dataclass
+class RuleGroup:
+    """The findings shown of one scanner's rule."""
+
+    scanner: str
+    rule_id: str
+    title: str
+    severity: str  # the worst of its findings'
+    rows: list[Finding]
+
+
+def by_rule(rows: list[Finding]) -> list[RuleGroup]:
+    """The findings shown, one group per scanner and rule, in the order the first of each
+    comes in the sorted list; each group's findings keep that order."""
+    groups: dict[tuple[str, str], RuleGroup] = {}
+    for f in rows:
+        g = groups.get((f.scanner, f.rule_id))
+        if g is None:
+            g = groups[(f.scanner, f.rule_id)] = RuleGroup(f.scanner, f.rule_id, f.title,
+                                                           f.severity, [])  # fmt: skip
+        if SEVERITY_RANK.get(f.severity, 9) < SEVERITY_RANK.get(g.severity, 9):
+            g.severity = f.severity
+        g.rows.append(f)
+    return list(groups.values())
 
 
 def app_parts(scan: Scan | None, name: str) -> dict | None:
@@ -1066,7 +1096,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                       Finding.status == "open")).all()  # fmt: skip
             why = findings.issues(open_now)
         notes = ai.notes_for(session, "finding", (f.id for f in found))
-        asking = any(n.status in ai.PENDING for n in notes.values())
+        graded = _graded(target.scans, target.installed_version
+                         if category(target) == "ha" else None)  # fmt: skip
+        latest = next((s for s in target.scans if s.status == "done"), None)
+        # The AI's review of the scan the page is graded by: here, not only on its page.
+        reviewed = graded or latest
+        review = ai.note_for(session, "scan", reviewed.id) if reviewed else None
+        asking = any(n.status in ai.PENDING for n in (*notes.values(), review) if n)
         params = request.query_params
         table = view(params, found, anchor="findings", default="severity",
                      sorts={"severity": lambda f: (f.same_as is not None,
@@ -1099,7 +1135,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         here = urlencode([(k, v) for k, v in params.multi_items() if k != "refresh"])
         # Ticking every open finding the table shows (after a search, say): no scripts.
         unticked = [(k, v) for k, v in params.multi_items() if k not in ("select", "refresh")]
-        graded = _graded(target.scans, target.installed_version if tab == "ha" else None)
         shown = next((s for s in (graded, *target.scans)
                       if s is not None and s.status == "done" and s.report), None)  # fmt: skip
         look, asked = chosen_look(request, "findings")
@@ -1108,6 +1143,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             r := barkley_report.rule_words(plain_by.get(f.last_seen_scan_id, {}), f.rule_id))}
         response = page(request, session, "target.html", tab=tab, target=target, table=table,
                     look=look, looks=look_links(request, "findings"), said=said,
+                    rule_groups=by_rule(table.rows) if look == "rules" else [],
+                    done_notes={i for i, n in notes.items() if n.status == "done"},
+                    reviewed=reviewed, review=review,
+                    ai_limit=ai.limit_reached(session.get(AiState, 1), now),
                     app=app_parts(shown, target.name), app_scan=shown,
                     picking=status == "open", ticked=params.get("select") == "all",
                     tick_all=f"?{urlencode([*unticked, ('select', 'all')])}#findings",
@@ -1118,8 +1157,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     notifier=notifier, defaults=(notifier.defaults if notifier else None) or {},
                     severities=SEVERITIES[:-1], status=status, progress=live, why=why,
                     deducted=sum(i.deduction for i in why or []),
-                    latest=next((s for s in target.scans if s.status == "done"), None),
-                    graded=graded,
+                    latest=latest, graded=graded,
                     refresh=bool(live or asking) and refresh != "0",
                     paused=bool(live or asking) and refresh == "0",
                     refresh_what=None if live else answering(session),
@@ -1323,14 +1361,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return RedirectResponse(f"/scans/{scan_id}", 303)
 
     @app.post("/scans/{scan_id}/review")
-    def review_scan(scan_id: int, session: Session = session_dep, user: str = user_dep):
-        """Ask the model to review this scan's result (the ai service answers)."""
+    def review_scan(scan_id: int, back: str = "", session: Session = session_dep,
+                    user: str = user_dep):  # fmt: skip
+        """Ask the model to review this scan's result (the ai service answers). back=target:
+        asked on the target's page, which shows the answer too."""
         scan = session.get(Scan, scan_id)
         if scan is None or scan.status != "done":
             raise HTTPException(404)
         if not ai.enabled(session):
             raise HTTPException(409, "AI explanations are off.")
         ai.request(session, "scan", scan.id, scan.target_id, user)
+        if back == "target":
+            return RedirectResponse(f"/targets/{scan.target_id}#review", 303)
         return RedirectResponse(f"/scans/{scan_id}#review", 303)
 
     @app.post("/findings/{finding_id}/explain")

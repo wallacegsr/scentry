@@ -50,10 +50,10 @@ def _findings():
 
 
 def test_last_seen_column(client):
-    page = client.get("/targets/1", auth=AUTH).text
+    page = client.get("/targets/1?view=table", auth=AUTH).text
     assert ">Last seen</a>" in page and ">First seen</a>" in page
     assert "1 hour ago" in page and "9 days ago" in page  # finding 1: last and first seen
-    newest = client.get("/targets/1?sort=last&dir=desc", auth=AUTH).text
+    newest = client.get("/targets/1?view=table&sort=last&dir=desc", auth=AUTH).text
     assert newest.index("no-csrf-token 1") < newest.index("no-csrf-token 2") < newest.index(
         "bind-all 4")  # fmt: skip
 
@@ -232,3 +232,27 @@ def test_suppress_a_rule_in_a_folder(client):
     client.post("/targets/1/delete", auth=AUTH)
     with db.SessionLocal() as s:
         assert s.query(Target).count() == 1 and s.query(RuleSuppression).count() == 0
+
+
+def test_findings_grouped_by_rule(client):
+    """The default look: a row per rule, opening to its places, so a long list stays short."""
+    page = client.get("/targets/1", auth=AUTH).text
+    assert page.count('class="rule-group"') == 2  # no-csrf-token (3 places) and bind-all
+    assert "3 places" in page and "1 place<" in page
+    assert page.count('<details class="rule-group" open>') == 2  # few findings: all open
+    assert page.count('name="ids"') == 4 and 'href="/findings/2">t2.html</a>' in page
+    assert "/targets/1/suppress?ids=1&amp;ids=2&amp;ids=3" in page  # the rule's places at once
+    # A long list: the rules alone, each opening to its places.
+    with db.SessionLocal() as s:
+        for n in range(10, 20):
+            s.add(Finding(target_id=1, fingerprint=f"g{n}", scanner="bandit", rule_id="B404",
+                          title="blacklist", severity="low", file=f"m{n}.py", line=n))  # fmt: skip
+        s.commit()
+    long = client.get("/targets/1", auth=AUTH).text
+    assert long.count('class="rule-group"') == 3 and "rule-group\" open" not in long
+    assert long.index("no-csrf-token 1") < long.index("bandit: B404")  # the worst first
+    assert "10 places" in long
+    # Chosen, a table stays the look; the switch offers all three.
+    r = client.get("/targets/1?view=table", auth=AUTH)
+    assert "scentry_findings_view=table" in r.headers["set-cookie"]
+    assert 'class="rule-group"' not in r.text and "By rule" in r.text
