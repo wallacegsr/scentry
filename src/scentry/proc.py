@@ -82,9 +82,6 @@ def run(
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
         start_new_session=True,  # its own process group, to kill as one (POSIX)
     ) as child:
         try:
@@ -96,7 +93,13 @@ def run(
         except BaseException:
             _kill_group(child)
             raise
-    return Result(child.returncode, stdout, stderr)
+    return Result(child.returncode, _text(stdout), _text(stderr))
+
+
+def _text(output: bytes) -> str:
+    """As text mode would read it: UTF-8, a stray byte replaced rather than ending the
+    scan, and \\r\\n or \\r read as \\n."""
+    return output.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
 
 
 def _kill_group(child: subprocess.Popen) -> None:
