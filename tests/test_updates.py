@@ -46,6 +46,22 @@ def report(score, *findings, label=None):
                 for rule, sev in findings]}  # fmt: skip
 
 
+def fake_readings(score):
+    """Readings for a test report, from its score: 90 and up low Exposure, 70 medium,
+    under that high (the real ones come from the findings)."""
+    exposure = 1.0 if score >= 90 else 3.5 if score >= 70 else 6.0
+    return {"threat": 0.0, "threat_level": "none", "exposure": exposure,
+            "exposure_level": "low" if exposure < 2 else "medium" if exposure < 5 else "high",
+            "threat_reason": "", "exposure_reasons": [], "complete": True, "network": "home",
+            "barkley": "0.15.0"}  # fmt: skip
+
+
+@pytest.fixture(autouse=True)
+def readings_from_scores(monkeypatch):
+    monkeypatch.setattr(barkley, "readings",
+                        lambda rep, work, timeout, network: fake_readings(rep["score"]))
+
+
 def diff(old, new, *changes):
     return {"diff_version": 1, "headline_rank": 40,
             "score": {"from": old["score"], "to": new["score"],
@@ -68,6 +84,7 @@ class FakeBarkley(Scanner):
         r = self.reports[ctx.ref]
         return ScannerRun("barkley", "ok", findings=barkley.findings_of(r), extra={
             "score": r["score"], "verdict": r["verdict"]["label"], "complete": True,
+            "readings": fake_readings(r["score"]),
             "ref": ctx.ref, "report": r, "barkley_id": self.ids.get(ctx.ref)})  # fmt: skip
 
 
@@ -287,6 +304,125 @@ def test_a_failed_comparison_never_fails_the_scan(session, settings, monkeypatch
     assert offered.status == "done" and offered.diff is None and offered.score == 70
 
 
+def with_checks(r, logic, exposure="local"):
+    return {**r, "tool": {"version": "0.15.0", "logic": logic}, "exposure": exposure}
+
+
+def test_reports_made_with_other_checks_are_never_compared(session, settings, compared):
+    t = hacs(session, "1.0", "1.1")
+    old = {"1.0": with_checks(report(95), "k1"), "1.1": with_checks(report(70), "k2")}
+    installed = run(session, settings, t, "1.0", FakeBarkley(old))
+    offered = run(session, settings, t, "1.1", FakeBarkley(old))
+    assert (installed.logic, offered.logic) == ("k1", "k2")
+    assert offered.diff is None and compared == []  # a newer Barkley's changes aren't 1.1's
+
+    # The installed version scanned again with the new checks: now they're compared.
+    new = {**old, "1.0": with_checks(report(95), "k2")}
+    run(session, settings, t, "1.0", FakeBarkley(new))
+    session.refresh(offered)
+    assert offered.diff is not None and compared == [(95, 70)]
+
+    # Nor with another exposure mode (Home Assistant on the internet keeps a library
+    # vulnerability's own severity).
+    public = {"1.0": with_checks(report(95), "k2", "public")}
+    again = run(session, settings, t, "1.0", FakeBarkley(public))
+    session.refresh(offered)
+    assert updates.checks(again) == ("k2", "public")
+    assert offered.diff_from != again.id and len(compared) == 1
+
+
+@pytest.fixture
+def barkley_here(monkeypatch):
+    """Barkley installed, as on the runner: version 0.15.0, scan-logic key k2."""
+    monkeypatch.setattr(barkley, "barkley_python", lambda: "/usr/bin/python3")
+    monkeypatch.setattr(barkley, "about", lambda: {"barkley": "0.15.0", "logic": "k2"})
+
+
+def stored(session, target, ref, score, **kw):
+    s = Scan(target_id=target.id, ref=ref, status="done", score=score, verdict="Kinda Sus",
+             finished_at=utcnow(), complete=True, report=report(score), **kw)  # fmt: skip
+    session.add(s)
+    session.commit()
+    return s
+
+
+def test_readings_worked_out_for_stored_scans(session, settings, barkley_here, monkeypatch):
+    t = hacs(session, "1.0", "1.0")
+    older, newer = stored(session, t, "0.9", 95), stored(session, t, "1.0", 60)
+    mine = Target(name="m", profile="owned", source="https://g.example/m.git")
+    session.add(mine)
+    session.commit()
+    stored(session, mine, None, 80)  # a repository's scan: graded by its findings
+    assert updates.readings_due(session, settings) is True
+    session.refresh(newer)
+    assert (newer.readings["exposure_level"], newer.verdict) == ("high", "Needs a leash")
+    assert updates.readings_due(session, settings) is True
+    session.refresh(older)
+    assert older.verdict == "Good Boy"
+    assert updates.readings_due(session, settings) is False  # the repository's isn't asked
+
+    # Barkley couldn't say: kept, and not asked again by this Barkley.
+    monkeypatch.setattr(barkley, "readings", lambda *a: None)
+    failing = stored(session, t, "1.0", 50)
+    assert updates.readings_due(session, settings) is True
+    session.refresh(failing)
+    assert failing.readings == {"error": "Barkley couldn't be asked", "barkley": "0.15.0"}
+    assert failing.verdict == "Kinda Sus"  # left as it was
+    assert updates.readings_due(session, settings) is False
+    assert updates.refresh_current_readings(session, settings) == 0
+
+
+def test_stale_readings_of_current_versions_worked_out_again(session, settings, barkley_here,
+                                                             monkeypatch):  # fmt: skip
+    t = hacs(session, "1.0", "1.1")
+    by_old = stored(session, t, "1.0", 95, readings={**fake_readings(60), "barkley": "0.14.1"})
+    shared = stored(session, t, "1.1", 95, readings={**fake_readings(95), "network": "shared"})
+    other = hacs(session, "2.0", "2.0")
+    current = stored(session, other, "2.0", 60, readings=fake_readings(60))
+    assert updates.refresh_current_readings(session, settings) == 2
+    for s in (by_old, shared, current):
+        session.refresh(s)
+    assert by_old.readings["exposure_level"] == "low" and by_old.verdict == "Good Boy"
+    assert shared.readings["network"] == "home"
+    assert current.verdict == "Kinda Sus"  # up to date: left alone
+    # Home Assistant moved to a shared network: every current version's again, for it.
+    settings.ha_network = "shared"
+    asked = []
+
+    def for_network(rep, work, timeout, network):
+        asked.append(network)
+        return {**fake_readings(95), "network": network}
+
+    monkeypatch.setattr(barkley, "readings", for_network)
+    assert updates.refresh_current_readings(session, settings) == 3
+    assert asked == ["shared"] * 3
+
+
+def test_a_new_barkley_rescans_current_versions(session, settings, barkley_here, monkeypatch):
+    t = hacs(session, "1.0", "1.1")
+    stored(session, t, "1.0", 95, logic="k1")  # made by the Barkley before
+    stored(session, t, "1.1", 90, logic="k2")
+    hand = Target(name="x", profile="ha", source="o/x", ref=None)
+    session.add(hand)
+    session.commit()
+    stored(session, hand, "v3", 80, logic=None)  # older than scan-logic keys
+    assert worker.rescan_for_new_checks(session, settings) == 2
+    queued = {(s.target_id, s.ref) for s in session.scalars(
+        select(Scan).where(Scan.status == "queued"))}  # fmt: skip
+    # The installed version itself; a target added by hand, as it's scanned on its own.
+    assert queued == {(t.id, "1.0"), (hand.id, None)}
+    assert worker.rescan_for_new_checks(session, settings) == 0  # already on their way
+
+    session.execute(Scan.__table__.delete().where(Scan.status == "queued"))
+    session.commit()
+    settings.ha_network = "internet"  # every report made with local exposure goes again
+    assert worker.rescan_for_new_checks(session, settings) == 3
+    monkeypatch.setattr(barkley, "about", lambda: None)
+    session.execute(Scan.__table__.delete().where(Scan.status == "queued"))
+    session.commit()
+    assert worker.rescan_for_new_checks(session, settings) == 0  # can't say: nothing
+
+
 # --- advisories asked again ------------------------------------------------------------
 
 
@@ -386,42 +522,47 @@ def test_recheck_of_an_older_scan_leaves_the_findings(session, settings, compare
                                    barkley_id=10))  # fmt: skip
     new = updates.recheck(session, installed, settings)
     assert new.kind == "recheck" and new.score == 50
+    # Barkley's readings for the re-checked report judge it, as a scan's do.
+    assert (new.readings["exposure_level"], new.verdict) == ("high", "Needs a leash")
     assert [f.rule_id for f in session.scalars(select(Finding))] == ["dep-other"]
 
 
 def test_new_advisory_is_announced(session, settings):
     t = hacs(session, "1.0", "1.0")
     base = Scan(target_id=t.id, ref="1.0", status="done", score=95, verdict="Good Boy",
-                finished_at=utcnow(), complete=True, report=report(95))  # fmt: skip
+                readings=fake_readings(95), finished_at=utcnow(), complete=True,
+                report=report(95))  # fmt: skip
     session.add(base)
     session.commit()
     worse = report(88, ("dep-vuln", "high"))
-    new = Scan(target_id=t.id, ref="1.0", status="done", score=88, verdict="Kinda Sus",
-               finished_at=utcnow(), complete=True, report=worse, kind="recheck",
-               recheck_of=base.id, diff_from=base.id,
+    new = Scan(target_id=t.id, ref="1.0", status="done", score=88, verdict="Needs training",
+               readings=fake_readings(88), finished_at=utcnow(), complete=True, report=worse,
+               kind="recheck", recheck_of=base.id, diff_from=base.id,
                diff=diff(base.report, worse,
                          ("dep-vuln: requests 2.0 <x@y>", "high", 70)))  # fmt: skip
     session.add(new)
     session.commit()
     item = notify.evaluate(session, new, settings)
     assert item.head == "New advisory" and item.level == "warning"
-    assert "Auto Backup (jc/auto-backup) 1.0 (installed) now scores 88" in item.text
-    assert "(was 95, Good Boy)" in item.text
+    assert ("Auto Backup (jc/auto-backup) 1.0 (installed) now rated Needs training (Threat "
+            "none, Exposure 3.5), was Good Boy (Threat none, Exposure 1)") in item.text
     assert item.lines == ["new high: dep-vuln requests 2.0 x y"]
 
-    new.diff = diff(base.report, worse)  # only lower, nothing serious added: quiet
-    new.score = 90
+    new.diff = diff(base.report, worse)  # Exposure still low, nothing serious added: quiet
+    new.readings = {**fake_readings(95), "exposure": 1.5}
     assert notify.evaluate(session, new, settings) is None
 
 
 def test_offered_update_message_lists_what_it_changes(session, settings):
     t = hacs(session, "1.0", "1.1")
     installed = Scan(target_id=t.id, ref="1.0", status="done", score=95, verdict="Good Boy",
-                     finished_at=utcnow(), complete=True, report=report(95))  # fmt: skip
+                     readings=fake_readings(95), finished_at=utcnow(), complete=True,
+                     report=report(95))  # fmt: skip
     session.add(installed)
     session.commit()
-    offered = Scan(target_id=t.id, ref="1.1", status="done", score=60, verdict="Very Sus",
-                   finished_at=utcnow(), complete=True, report=report(60), diff_from=installed.id,
+    offered = Scan(target_id=t.id, ref="1.1", status="done", score=60, verdict="Needs a leash",
+                   readings=fake_readings(60), finished_at=utcnow(), complete=True,
+                   report=report(60), diff_from=installed.id,
                    diff=diff(installed.report, report(60),
                              ("now sends data to a.example", "high", 80),
                              ("minor", "low", 10)))  # fmt: skip

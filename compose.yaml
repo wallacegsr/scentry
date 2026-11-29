@@ -56,6 +56,7 @@ services:
       SCENTRY_DISABLED_SCANNERS: ${SCENTRY_DISABLED_SCANNERS:-}
       SCENTRY_SEMGREP_CONFIG: ${SCENTRY_SEMGREP_CONFIG:-p/default}
       SCENTRY_HONOR_REPO_IGNORES: ${SCENTRY_HONOR_REPO_IGNORES:-false}
+      SCENTRY_HA_NETWORK: ${SCENTRY_HA_NETWORK:-home}  # where HA runs, for Barkley's Exposure
     # Scanned code lives in memory only and can't be executed from there; so do the
     # scanners' temporary files (in each scan's folder under /work, not in the small
     # /tmp), and both go when the scan ends. tmpfs counts towards mem_limit, so keep the
@@ -113,7 +114,7 @@ services:
     environment:
       SCENTRY_DATABASE_URL: postgresql+psycopg://scentry:${POSTGRES_PASSWORD}@db/scentry
       SCENTRY_NOTIFY_URLS: ${SCENTRY_NOTIFY_URLS:-}
-      SCENTRY_NOTIFY_SCORE_BELOW: ${SCENTRY_NOTIFY_SCORE_BELOW:-70}
+      SCENTRY_NOTIFY_EXPOSURE: ${SCENTRY_NOTIFY_EXPOSURE:-high}
       SCENTRY_NOTIFY_MIN_SEVERITY: ${SCENTRY_NOTIFY_MIN_SEVERITY:-high}
       SCENTRY_NOTIFY_CLEAN_UPDATES: ${SCENTRY_NOTIFY_CLEAN_UPDATES:-false}
       SCENTRY_NOTIFY_FAILURES: ${SCENTRY_NOTIFY_FAILURES:-true}

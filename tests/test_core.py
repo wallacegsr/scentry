@@ -485,12 +485,12 @@ def test_barkley_names_its_checks_that_didnt_finish(session, settings, monkeypat
     from scentry.web.app import create_app
 
     report = {
-        "schema_version": 1, "tool": {"version": "0.13.0"}, "score": 0, "complete": False,
+        "schema_version": 1, "tool": {"version": "0.15.0"}, "score": 0, "complete": False,
         "verdict": {"label": "BORK BORK BORK"}, "target": {"ref": "v3.45.1"}, "findings": [],
         "analyzers": [
             {"name": "semgrep", "state": "ok", "detail": "160 files scanned"},
             {"name": "npm", "state": "not_applicable", "detail": "no package.json"},
-            {"name": "guarddog", "state": "error",
+            {"name": "osv-scanner", "state": "error",
              "detail": "x.whl: No usable temporary directory found in ['/tmp']\x07"},
         ],
     }  # fmt: skip
@@ -500,25 +500,109 @@ def test_barkley_names_its_checks_that_didnt_finish(session, settings, monkeypat
         return Result(0, "", "")
 
     monkeypatch.setattr("scentry.scanners.barkley.proc.run", fake_run)
+    monkeypatch.setattr("scentry.scanners.barkley.readings", lambda *a: dict(READ_LOW))
     monkeypatch.setattr(Barkley, "executable", "python")
     target = Target(name="Agent", profile="ha", source="o/agent")
     session.add(target)
     session.commit()
     scan = _scan(session, target, settings, [Barkley()])
 
-    unfinished = "guarddog (x.whl: No usable temporary directory found in ['/tmp'])"
+    unfinished = "osv-scanner (x.whl: No usable temporary directory found in ['/tmp'])"
     (run,) = scan.scanner_runs
     assert run["state"] == "ok" and run["unfinished"] == [unfinished]
-    assert run["detail"] == f"sniff-test 0.13.0; didn't finish: {unfinished}"
-    assert not scan.complete and scan.verdict == "BORK BORK BORK"
-    assert "barkley ok: sniff-test 0.13.0; didn't finish: guarddog" in caplog.text
+    assert run["detail"] == f"sniff-test 0.15.0; didn't finish: {unfinished}"
+    # The verdict is Barkley's words for its readings, not the report's old label.
+    assert not scan.complete and scan.verdict == "Good Boy" and scan.score == 0
+    assert "barkley ok: sniff-test 0.15.0; didn't finish: osv-scanner" in caplog.text
 
     page = TestClient(create_app(settings)).get(f"/scans/{scan.id}", auth=("admin", "pw")).text
     assert "Incomplete: what didn&#39;t finish" not in page  # template text isn't escaped
     assert "Incomplete: what didn't finish is below" in page
-    assert ("<strong>barkley</strong> › guarddog (x.whl: No usable temporary directory "
+    assert ("<strong>barkley</strong> › osv-scanner (x.whl: No usable temporary directory "
             "found in [&#39;/tmp&#39;])") in page
     assert '<span class="pill warn">incomplete</span>' in page
+
+
+READ_LOW = {"threat": 0.0, "threat_level": "none", "exposure": 1.0, "exposure_level": "low",
+            "threat_reason": "", "exposure_reasons": [], "complete": True, "network": "home",
+            "barkley": "0.15.0"}  # fmt: skip
+
+
+def test_barkley_judges_an_app_by_its_readings(session, settings, monkeypatch):
+    from scentry.proc import Result
+
+    report = {
+        "schema_version": 1, "tool": {"version": "0.15.0", "logic": "k1"}, "score": 64,
+        "complete": True, "verdict": {"label": "Kinda Sus"}, "target": {"ref": "v1"},
+        "exposure": "public", "analyzers": [],
+        "findings": [
+            {"rule_id": "ha-unauth-view", "severity": "high", "title": "Open page",
+             "file": "custom_components/x/api.py", "line": 4},
+            {"rule_id": "py-eval", "severity": "high", "title": "eval in a test",
+             "file": "tests/test_x.py", "line": 1, "tags": ["test-code"]},
+        ],
+    }  # fmt: skip
+    asked = {}
+
+    def fake_run(cmd, **kwargs):
+        asked["cmd"] = cmd
+        Path(cmd[cmd.index("-o") + 1]).write_text(json.dumps(report))
+        return Result(0, "", "")
+
+    def fake_readings(rep, work, timeout, network):
+        asked["network"] = network
+        assert "context" not in rep and rep["tool"]["logic"] == "k1"
+        return {**READ_LOW, "exposure": 6.0, "exposure_level": "high", "network": "internet",
+                "exposure_reasons": ["1 page opens without logging in to Home Assistant."]}
+
+    monkeypatch.setattr("scentry.scanners.barkley.proc.run", fake_run)
+    monkeypatch.setattr("scentry.scanners.barkley.readings", fake_readings)
+    monkeypatch.setattr(Barkley, "executable", "python")
+    settings.ha_network = "internet"
+    target = Target(name="X", profile="ha", source="o/x")
+    session.add(target)
+    session.commit()
+    scan = _scan(session, target, settings, [Barkley()])
+
+    assert asked["cmd"][asked["cmd"].index("--exposure") + 1] == "public"
+    assert asked["network"] == "internet"
+    assert (scan.verdict, scan.score, scan.logic, scan.complete) == ("Needs a leash", 64, "k1",
+                                                                     True)  # fmt: skip
+    assert scan.readings["exposure_reasons"] == [
+        "1 page opens without logging in to Home Assistant."]
+    # The finding in a test script Home Assistant never loads is left out, and counted.
+    assert [f.rule_id for f in target.findings] == ["ha-unauth-view"]
+    (run,) = scan.scanner_runs
+    assert "1 finding in test scripts Home Assistant never loads, left out" in run["detail"]
+
+    # At home (the default), no --exposure: Barkley's own default, local.
+    settings.ha_network = "home"
+    _scan(session, target, settings, [Barkley()])
+    assert "--exposure" not in asked["cmd"] and asked["network"] == "home"
+
+
+def test_an_app_without_readings_is_incomplete(session, settings, monkeypatch):
+    from scentry.proc import Result
+
+    report = {"schema_version": 1, "tool": {"version": "0.15.0"}, "score": 90, "complete": True,
+              "verdict": {"label": "Good Boy"}, "target": {}, "findings": [], "analyzers": []}
+
+    def fake_run(cmd, **kwargs):
+        Path(cmd[cmd.index("-o") + 1]).write_text(json.dumps(report))
+        return Result(0, "", "")
+
+    monkeypatch.setattr("scentry.scanners.barkley.proc.run", fake_run)
+    monkeypatch.setattr("scentry.scanners.barkley.readings",
+                        lambda *a: {"error": "KeyError: 'x'", "barkley": "0.15.0"})
+    monkeypatch.setattr(Barkley, "executable", "python")
+    target = Target(name="Y", profile="ha", source="o/y")
+    session.add(target)
+    session.commit()
+    scan = _scan(session, target, settings, [Barkley()])
+    assert scan.status == "done" and not scan.complete and scan.verdict is None
+    assert scan.readings == {"error": "KeyError: 'x'", "barkley": "0.15.0"}
+    (run,) = scan.scanner_runs
+    assert run["unfinished"] == ["readings (KeyError: 'x')"]
 
 
 # --- a rule suppressed in some files ----------------------------------------------------

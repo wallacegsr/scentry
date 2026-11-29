@@ -3,7 +3,7 @@
 #   --target web     the portal: Python and the app, no scanners, no git
 #   --target runner  the app plus every scanner; this is the one that reads hostile code
 #
-# Debian, not Alpine: Semgrep and GuardDog ship manylinux wheels only, and nothing here
+# Debian, not Alpine: Semgrep ships manylinux wheels only, and nothing here
 # is compiled. Python 3.13 for the app and the scanners, except Barkley, which needs 3.14
 # and gets it beside them. Base images are pinned by digest (Dependabot moves them); every
 # 3.13 stage uses the same one.
@@ -100,7 +100,7 @@ ARG TARGETARCH
 # built in its own stage, above.)
 ARG OSV_SCANNER_VERSION=2.7.1
 ARG TRIVY_VERSION=0.76.2
-# The Python tools (Semgrep, GuardDog, Bandit, zizmor, Barkley) are pinned in
+# The Python tools (Semgrep, Bandit, zizmor, Barkley) are pinned in
 # docker/tools/<name>/, with everything they need in its uv.lock.
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]

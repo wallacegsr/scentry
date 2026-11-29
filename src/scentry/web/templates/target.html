@@ -17,13 +17,13 @@
     {% if app and app.popularity %}{{ popularity(app.popularity) }}{% endif %}
   </div>
   <div class="grade-block">
-    {% if graded %}<span class="grade big g-{{ graded.score|bucket }}">{{ graded.verdict }}</span>
-      <span class="score">score {{ graded.score }}{% if not graded.complete %} · incomplete{% endif %}</span>
+    {% if graded %}{% set g = graded|shown %}<span class="grade big g-{{ g.tone }}" title="{{ g.title }}">{{ g.label }}</span>
+      <span class="score">{{ g.detail }}{% if not graded.complete %} · incomplete{% endif %}</span>
     {% else %}<span class="grade big g-none">–</span><span class="score">not graded yet</span>{% endif %}
   </div>
 </div>
 
-{% set own = target.notify_score_below is not none or target.notify_min_severity
+{% set own = target.notify_exposure or target.notify_min_severity
              or target.notify_clean_updates is not none or target.notify_failures is not none %}
 <div class="actions spaced">
   <form method="post" action="/targets/{{ target.id }}/scan"><button>{{ icon("scan", 16) }} Scan now</button></form>
@@ -65,6 +65,19 @@
   {%- if target.head_sha %}, at <span class="mono">{{ target.head_sha[:10] }}</span>{% endif %}.
   {% if target.head_error %}<span class="error-text">{{ target.head_error }}</span>{% endif %}
 {% else %}New commits aren't scanned; only {% if target.interval_hours %}{{ target.interval_hours|every }} and {% endif %}when you ask.{% endif %}</p>
+{% endif %}
+
+{% if graded and target.profile == "ha" %}{% set g = graded|shown %}
+<section class="card" id="readings">
+  <div class="card-head"><h2>Threat and Exposure</h2></div>
+  <div class="card-body">
+    <p>{{ g.means }}</p>
+    {% if g.reasons %}<ul class="reasons">{% for kind, text in g.reasons %}<li><strong>{{ kind }}</strong>: {{ text }}</li>{% endfor %}</ul>{% endif %}
+    <p class="muted small">Barkley's readings{% if graded.ref %} of {{ graded.ref }}{% endif %}. Threat counts only signs of
+      malicious behavior; Exposure, 0 to 10, what lets someone who isn't an administrator in.
+      {%- if graded.score is not none %} Its capability score ({{ graded.score }}) counts what the code openly uses, and judges nothing.{% endif %}</p>
+  </div>
+</section>
 {% endif %}
 
 {% if why is not none and latest %}
@@ -268,11 +281,12 @@
       <label class="check"><input type="checkbox" name="muted" value="on" {% if target.notify_muted %}checked{% endif %}>
         Mute: no messages about this target at all</label>
       {% if target.profile == "ha" %}
-      <label class="field">When a version scores under
-        <span class="inline"><input name="score_below" type="number" min="1" max="100" class="short"
-          value="{{ target.notify_score_below if target.notify_score_below is not none else '' }}"
-          placeholder="{{ defaults.get('score_below', '') }}">
-        <span class="muted small">blank: the default{% if defaults %} ({{ defaults.score_below }}){% endif %}</span></span></label>
+      {% set levels = {"medium": "Needs training or worse (medium Exposure and up)", "high": "Needs a leash (high Exposure)", "none": "Never: only signs of a threat"} %}
+      <label class="field">A sign of a threat is always announced. Exposure too, from
+        <select name="exposure">
+          <option value="">default{% if defaults.get("exposure") in levels %} ({{ levels[defaults.exposure] }}){% endif %}</option>
+          {% for k, label in levels.items() %}<option value="{{ k }}" {% if target.notify_exposure == k %}selected{% endif %}>{{ label }}</option>{% endfor %}
+        </select></label>
       {% if target.origin == "hacs" %}
       <label class="field">Every offered update, the fine ones too
         {{ choice("clean_updates", target.notify_clean_updates, defaults.get("clean_updates")) }}</label>

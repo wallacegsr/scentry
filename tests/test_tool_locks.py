@@ -14,7 +14,7 @@ ARCHES = {"x86_64", "aarch64"}
 
 
 def test_every_python_scanner_has_a_project():
-    assert {p.name for p in PROJECTS} == {"bandit", "barkley", "guarddog", "semgrep", "zizmor"}
+    assert {p.name for p in PROJECTS} == {"bandit", "barkley", "semgrep", "zizmor"}
     dockerfile = (TOOLS.parent / "Dockerfile").read_text()
     assert "install.py" in dockerfile and "uv tool install" not in dockerfile
 

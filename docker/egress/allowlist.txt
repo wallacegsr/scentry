@@ -14,10 +14,17 @@ files.pythonhosted.org
 registry.npmjs.org
 wheels.home-assistant.io
 
+# Barkley: which published npm library a large JavaScript file is, asked by the file's
+# SHA-256, and that library's weekly downloads. Without an answer the file is read as code.
+data.jsdelivr.com
+api.npmjs.org
+
 # Advisory databases
 api.osv.dev
 api.deps.dev
 osv-vulnerabilities.storage.googleapis.com
+# CVE records: whether CISA lists a vulnerability as exploited in the wild (Barkley)
+cveawg.mitre.org
 
 # Semgrep registry rules
 semgrep.dev

@@ -6,16 +6,19 @@ a Home Assistant webhook, and many more. It waits for the queue to drain, though
 longer than SCENTRY_NOTIFY_MAX_WAIT_MINUTES, so the first sync of a Home Assistant with
 thirty integrations is one message, not thirty.
 
-What is announced:
-- a Home Assistant integration or card that scores under SCENTRY_NOTIFY_SCORE_BELOW, the
-  first time that version does (a weekly rescan with the same result stays quiet), or
-  that scores 10 points worse than the last scan of the same version;
-- an offered update that scores under the threshold, or 10 points worse than the version
-  installed (every offered update with SCENTRY_NOTIFY_CLEAN_UPDATES);
+What is announced (a Home Assistant integration or card is judged by Barkley's Threat and
+Exposure readings, scentry/readings.py):
+- an app with a sign of a threat, or with Exposure at SCENTRY_NOTIFY_EXPOSURE or above,
+  the first time that version is (a weekly rescan with the same result stays quiet), or
+  whose readings got worse than the last scan of the same version (a threat, or a higher
+  Exposure level);
+- an offered update like that, or worse than the version installed (every offered
+  update with SCENTRY_NOTIFY_CLEAN_UPDATES);
 - my code: findings at SCENTRY_NOTIFY_MIN_SEVERITY or above that a scan found or reopened;
 - a new advisory: the daily re-check of an installed or offered version's packages made
-  it newly bad, 10 points worse, or found a high or critical vulnerability;
-- a target whose scans start failing, and a Home Assistant sync failing for 30 minutes.
+  it newly bad, made its readings worse, or found a high or critical vulnerability;
+- a target whose scans start failing (an app Barkley couldn't give readings for counts),
+  and a Home Assistant sync failing for 30 minutes.
 
 An offered update's message lists what it changes (Barkley's comparison with the
 installed version) when there is a comparison, its worst findings otherwise.
@@ -35,12 +38,13 @@ import re
 import time
 from collections import Counter
 from dataclasses import dataclass, field
+from typing import Any
 from urllib.parse import parse_qsl, urlsplit
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from scentry import db, logs, worker
+from scentry import db, logs, readings, worker
 from scentry.config import Settings, get_settings
 from scentry.models import (
     SEVERITIES,
@@ -59,7 +63,6 @@ LOOP_SECONDS = 15
 STALE = datetime.timedelta(hours=24)  # older results are recorded, never announced
 HASS_GRACE = datetime.timedelta(minutes=30)
 HEARTBEAT = datetime.timedelta(minutes=5)  # the portal calls the notifier gone after this
-REGRESSION = 10  # points
 MAX_ITEMS = 10
 MAX_LINES = 5
 LEVELS = ("failure", "warning", "info")  # worst first
@@ -89,14 +92,14 @@ class Rules:
     """What gets a message, for one target: the SCENTRY_NOTIFY_* defaults with that
     target's own settings on top."""
 
-    score_below: int  # ha: a verdict under this
+    exposure: str  # ha: Exposure from this level (medium, high), or "none"; threats always
     min_severity: str  # owned: findings this bad or worse
     clean_updates: bool  # ha: every offered update, the fine ones too
     failures: bool  # scans starting to fail
 
     @classmethod
     def defaults(cls, settings: Settings) -> Rules:
-        return cls(settings.notify_score_below, settings.notify_min_severity,
+        return cls(settings.notify_exposure, settings.notify_min_severity,
                    settings.notify_clean_updates, settings.notify_failures)  # fmt: skip
 
     def for_target(self, target: Target) -> Rules | None:
@@ -108,14 +111,14 @@ class Rules:
             return default if own is None else own
 
         return Rules(
-            pick(target.notify_score_below, self.score_below),
+            pick(target.notify_exposure, self.exposure),
             pick(target.notify_min_severity, self.min_severity),
             pick(target.notify_clean_updates, self.clean_updates),
             pick(target.notify_failures, self.failures),
         )
 
     def as_dict(self) -> dict:
-        return {"score_below": self.score_below, "min_severity": self.min_severity,
+        return {"exposure": self.exposure, "min_severity": self.min_severity,
                 "clean_updates": self.clean_updates, "failures": self.failures}  # fmt: skip
 
 
@@ -142,19 +145,32 @@ def _label(target: Target) -> str:
 
 def _result(scan: Scan) -> str:
     if scan.target.profile == "ha":
-        return f"{scan.score}, {safe(scan.verdict, 40)}"
+        rd = scan.readings
+        if not readings.valid(rd):
+            return "no readings"
+        return (f"{readings.verdict(rd)} (Threat {rd['threat_level']}, Exposure "
+                f"{readings.number(rd.get('exposure'))})")  # fmt: skip
     return f"grade {safe(scan.verdict, 2)} ({scan.score})"
+
+
+def judged(scan: Scan) -> bool:
+    """A finished scan with a result to judge: a score, and for an app Barkley's readings."""
+    if scan.status != "done" or scan.score is None:
+        return False
+    return scan.target.profile != "ha" or readings.valid(scan.readings)
 
 
 def _scored(session: Session, target_id: int, *, ref: str | None = None,
             before: int | None = None) -> Scan | None:  # fmt: skip
+    """The newest judged scan of a target (of one version, before another scan)."""
     q = select(Scan).where(Scan.target_id == target_id, Scan.status == "done",
                            Scan.score.is_not(None))  # fmt: skip
     if ref is not None:
         q = q.where(Scan.ref == ref)
     if before is not None:
         q = q.where(Scan.id < before)
-    return session.scalar(q.order_by(Scan.id.desc()).limit(1))
+    return next((s for s in session.scalars(q.order_by(Scan.id.desc()).limit(10))
+                 if judged(s)), None)  # fmt: skip
 
 
 def _finding_line(severity, title, scanner, file, line) -> str:
@@ -162,16 +178,26 @@ def _finding_line(severity, title, scanner, file, line) -> str:
     return f"{safe(severity, 10)}: {safe(title, 90)} ({safe(scanner, 20)}){where}"
 
 
+def _reasons(scan: Scan) -> list[str]:
+    """Why Barkley reads the app so: the threat it saw, then what adds to its Exposure."""
+    told = readings.short_reasons(scan.readings)[:3]
+    return [f"{kind}: {safe(text, 150)}" for kind, text in told]
+
+
 def _barkley_lines(scan: Scan) -> list[str]:
-    """The worst findings of this version, from Barkley's own report."""
-    found = [f for f in (scan.report or {}).get("findings") or [] if isinstance(f, dict)]
+    """Why Barkley reads this version so, then its worst findings (from Barkley's own
+    report; not those in test scripts Home Assistant never loads)."""
+    lines = _reasons(scan)
+    found = [f for f in (scan.report or {}).get("findings") or [] if isinstance(f, dict)
+             and "test-code" not in (f.get("tags") if isinstance(f.get("tags"), list) else ())]
     found = [f for f in found if SEVERITY_RANK.get(str(f.get("severity")).lower(), 9) <= 1]
     found.sort(key=lambda f: SEVERITY_RANK.get(str(f.get("severity")).lower(), 9))
-    lines = [_finding_line(str(f.get("severity")).lower(), f.get("title") or f.get("rule_id"),
-                           "barkley", f.get("file"), f.get("line"))
-             for f in found[:MAX_LINES]]  # fmt: skip
-    if len(found) > MAX_LINES:
-        lines.append(f"and {len(found) - MAX_LINES} more")
+    room = max(MAX_LINES - len(lines), 2)
+    lines += [_finding_line(str(f.get("severity")).lower(), f.get("title") or f.get("rule_id"),
+                            "barkley", f.get("file"), f.get("line"))
+              for f in found[:room]]  # fmt: skip
+    if len(found) > room:
+        lines.append(f"and {len(found) - room} more")
     return lines
 
 
@@ -198,13 +224,22 @@ def _new_serious(scan: Scan) -> bool:
                for c in (scan.diff or {}).get("changes") or [])  # fmt: skip
 
 
+def _worse(new: Any, old: Any, rules: Rules) -> bool:
+    """Readings worse than before, in a way these rules announce: a threat rising always;
+    a higher Exposure level unless only threats are announced."""
+    if not readings.worse(new, old):
+        return False
+    return rules.exposure in readings.EXPOSURES or new["threat_level"] != old["threat_level"]
+
+
 def _rechecked(session: Session, scan: Scan, rules: Rules) -> Item | None:
     """Advisories asked again changed a version's result: said when it got worse."""
     base = session.get(Scan, scan.recheck_of) if scan.recheck_of else None
     if base is None or base.score is None:
         return None
-    bad = scan.score < rules.score_below
-    worse = ((bad and base.score >= rules.score_below) or scan.score <= base.score - REGRESSION
+    bad = readings.announced(scan.readings, rules.exposure)
+    was_bad = readings.announced(base.readings, rules.exposure)
+    worse = ((bad and not was_bad) or _worse(scan.readings, base.readings, rules)
              or _new_serious(scan))  # fmt: skip
     if not worse:
         return None
@@ -216,7 +251,7 @@ def _rechecked(session: Session, scan: Scan, rules: Rules) -> Item | None:
         elif target.update_offered and scan.ref == target.available_version:
             what += " (update offered)"
     return Item("failure" if bad else "warning", "New advisory",
-                f"New advisory: {what} now scores {_result(scan)} (was {_result(base)})",
+                f"New advisory: {what} now rated {_result(scan)}, was {_result(base)}",
                 _diff_lines(scan) or _barkley_lines(scan), scan.id, scan.finished_at)  # fmt: skip
 
 
@@ -229,53 +264,58 @@ def _failed(session: Session, scan: Scan, rules: Rules) -> Item | None:
                Scan.status.in_(("done", "failed")))
         .order_by(Scan.id.desc()).limit(1)
     )  # fmt: skip
-    if previous is not None and (previous.status == "failed" or previous.score is None):
+    if previous is not None and not judged(previous):
         return None  # already failing: said once
     why = scan.error or "; ".join(
         f"{r.get('name')}: {r.get('detail')}" for r in scan.scanner_runs or []
         if r.get("state") not in ("ok", "not_applicable")
-    ) or "no result"  # fmt: skip
+    ) or ""  # fmt: skip
+    if not why and scan.status == "done" and scan.target.profile == "ha":
+        why = "Barkley couldn't give its readings: " + str(
+            (scan.readings or {}).get("error") or "not asked")
+    why = why or "no result"
     version = f" {safe(scan.ref, 40)}" if scan.ref else ""
     return Item("warning", "Scan failed", f"Scan failed: {_label(scan.target)}{version}",
                 [safe(why, 200)], scan.id, scan.finished_at)  # fmt: skip
 
 
 def _ha(session: Session, scan: Scan, rules: Rules) -> Item | None:
-    target, score = scan.target, scan.score
-    threshold = rules.score_below
-    bad = score < threshold
+    target, rd = scan.target, scan.readings
+    bad = readings.announced(rd, rules.exposure)
     installed = target.origin == "hacs" and target.hacs_removed_at is None
     what = f"{_label(target)} {safe(scan.ref, 40)}" if scan.ref else _label(target)
 
     if installed and target.update_offered and scan.ref == target.available_version:
         current = _scored(session, target.id, ref=target.installed_version)
-        worse = current is not None and score <= current.score - REGRESSION
+        worse = current is not None and _worse(rd, current.readings, rules)
         if not (bad or worse or rules.clean_updates):
             return None
-        vs = (f"; installed {safe(target.installed_version, 40)} scored {_result(current)}"
+        vs = (f"; installed {safe(target.installed_version, 40)} rated {_result(current)}"
               if current else "")  # fmt: skip
         # What the update changes, when Barkley compared it with the installed version.
         changes = _diff_lines(scan) if current and scan.diff_from == current.id else []
         if bad or worse:
             return Item("failure" if bad else "warning", "Update offered: look before installing",
-                        f"Update offered: {what} scored {_result(scan)}{vs}",
-                        changes or _barkley_lines(scan), scan.id, scan.finished_at)  # fmt: skip
+                        f"Update offered: {what} rated {_result(scan)}{vs}",
+                        _reasons(scan) + changes if changes else _barkley_lines(scan),
+                        scan.id, scan.finished_at)  # fmt: skip
         return Item("info", "Update offered: looks fine",
-                    f"Update offered: {what} scored {_result(scan)}{vs}",
+                    f"Update offered: {what} rated {_result(scan)}{vs}",
                     changes, scan.id, scan.finished_at)  # fmt: skip
 
     previous = _scored(session, target.id, ref=scan.ref, before=scan.id)
-    newly_bad = bad and (previous is None or previous.score >= threshold)
-    dropped = previous is not None and score <= previous.score - REGRESSION
+    newly_bad = bad and (previous is None or not readings.announced(previous.readings,
+                                                                    rules.exposure))
+    dropped = previous is not None and _worse(rd, previous.readings, rules)
     if not (newly_bad or dropped):
         return None
     if installed and scan.ref == target.installed_version:
         head = "Installed in Home Assistant"
     else:
         head = "Checked"
-    was = f" (was {_result(previous)})" if previous else ""
+    was = f", was {_result(previous)}" if previous else ""
     return Item("failure" if bad else "warning", head,
-                f"{head}: {what} scores {_result(scan)}{was}",
+                f"{head}: {what} rated {_result(scan)}{was}",
                 _barkley_lines(scan), scan.id, scan.finished_at)  # fmt: skip
 
 
@@ -308,7 +348,7 @@ def evaluate(session: Session, scan: Scan, settings: Settings) -> Item | None:
     rules = Rules.defaults(settings).for_target(scan.target)
     if rules is None:
         return None  # muted
-    if scan.status == "failed" or scan.score is None:
+    if not judged(scan):
         return _failed(session, scan, rules)
     if scan.kind == "recheck":
         return _rechecked(session, scan, rules)

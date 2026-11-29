@@ -1,7 +1,9 @@
 """The runner: takes queued scans one at a time and queues the scheduled ones. With
 nothing queued, it looks for new commits on my repositories (commits.py), asks
-advisories again for versions scanned a day ago, and asks Barkley's plain words for
-reports stored without them (updates.py).
+advisories again for versions scanned a day ago, and asks Barkley's plain words and its
+readings for reports stored without them (updates.py). When it starts with a Barkley
+whose checks differ from those a Home Assistant version was scanned with, that version
+is scanned again.
 
 The queue is the scans table, so a restart loses nothing. Run a single runner: a scan
 found "running" at start-up is assumed to be this runner's own interrupted work.
@@ -19,6 +21,7 @@ from sqlalchemy.orm import Session
 from scentry import commits, db, logs, pipeline, proc, updates
 from scentry.config import Settings, get_settings
 from scentry.models import Scan, Target, utcnow
+from scentry.scanners import barkley
 
 log = logging.getLogger(__name__)
 ACTIVE = ("queued", "running")
@@ -91,6 +94,27 @@ def schedule_due(session: Session, now: datetime.datetime | None = None) -> int:
     return queued
 
 
+def rescan_for_new_checks(session: Session, settings: Settings) -> int:
+    """Queue a scan of each current Home Assistant version (installed and offered, or the
+    last one scanned of a target added by hand) whose newest scan was made with other
+    checks than this Barkley's: another scan-logic key, or another exposure mode than
+    SCENTRY_HA_NETWORK asks for. Its findings and readings would differ, and its next
+    update couldn't be compared with it. Nothing when Barkley can't say what its are."""
+    info = barkley.about()
+    if info is None:
+        return 0
+    want = (info["logic"], "public" if settings.ha_network == "internet" else "local")
+    queued = 0
+    for scan in updates.current(session):
+        if scan.report and updates.checks(scan) != want:
+            target = scan.target
+            enqueue(session, target, scan.ref if target.origin == "hacs" else target.ref,
+                    commit=False)  # fmt: skip
+            queued += 1
+    session.commit()
+    return queued
+
+
 def main(settings: Settings | None = None) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     settings = settings or get_settings()
@@ -105,6 +129,15 @@ def main(settings: Settings | None = None) -> None:
         # holds, the first scan to meet it holds them again.
         session.execute(update(Scan).where(Scan.status == "queued").values(not_before=None))
         session.commit()
+        try:
+            if n := updates.refresh_current_readings(session, settings):
+                log.info("Barkley's readings worked out for %s stored scan(s)", n)
+            if n := rescan_for_new_checks(session, settings):
+                log.info("queued %s scan(s): Barkley's checks changed since they were scanned",
+                         n)  # fmt: skip
+        except Exception:
+            log.exception("couldn't compare Barkley's checks with the stored scans'")
+            session.rollback()
     log.info("runner ready")
     last_schedule = 0.0
     while True:
@@ -121,12 +154,14 @@ def main(settings: Settings | None = None) -> None:
                 log.info("scan %s: %s", scan_id, status or "removed with its target")
                 continue
             # Nothing queued: one look for new commits, one advisory re-check, or Barkley's
-            # plain words for one stored report, if one is due (seconds of work each).
+            # plain words or readings for one stored report, if one is due (seconds each).
             try:
                 if (commits.check_due(session, settings) or updates.recheck_due(session, settings)
-                        or updates.plain_due(session, settings)):
+                        or updates.plain_due(session, settings)
+                        or updates.readings_due(session, settings)):
                     continue
             except Exception:
-                log.exception("new-commit check, advisory re-check or plain words failed")
+                log.exception("new-commit check, advisory re-check, plain words or readings "
+                              "failed")  # fmt: skip
                 session.rollback()
         time.sleep(settings.poll_seconds)

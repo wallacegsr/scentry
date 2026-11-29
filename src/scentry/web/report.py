@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import quote
 
-from scentry import sarif
+from scentry import readings, sarif
 from scentry.models import SEVERITY_RANK
 from scentry.scanners import barkley
 
@@ -636,8 +636,13 @@ def card_sentence(profile: str, scan: Any, open_findings: list, plain: dict) -> 
     """What a card says about an app or repository, in a sentence or two."""
     if scan is None:
         return "Not scanned yet."
+    rd = getattr(scan, "readings", None) if profile == "ha" else None
+    told = readings.short_reasons(rd)
     if not scan.complete:
         first = "The last scan didn't finish, so it may be missing something."
+    elif told and readings.decides(rd) != "low":
+        # A sign of a threat, or what makes its Exposure medium or high: Barkley's words.
+        first = told[0][1]
     else:
         big = [fs for fs in _worst_rules(open_findings) if fs[0].severity in BIG]
         if big:

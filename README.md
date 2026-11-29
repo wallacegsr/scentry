@@ -7,7 +7,7 @@ different questions with one pipeline:
 |---|---|---|
 | Question | Is my code vulnerable? Is this project I run safe? | Is this stranger's code safe to install? |
 | Target | Any Git repository: yours, or someone else's | A Home Assistant integration or card (`owner/repo`) |
-| Result | Grade A–F from open findings | Barkley's score and verdict for that version |
+| Result | Grade A–F from open findings | Barkley's Threat and Exposure readings for that version |
 | Findings | Tracked across scans: open, fixed, suppressed | Listed per scan |
 
 A repository that contains a Home Assistant integration gets both: the
@@ -80,8 +80,9 @@ run or are deciding about. They are scanned the same way; an AI explanation of a
 finding in someone else's code is written for a person who can't change it. Each
 repository's page moves it between the two.
 
-The overview shows each list's grades at a glance, what needs a look (failed scans, low
-scores, an update that scores worse, critical or high findings) and the latest scans. A
+The overview shows each list's results at a glance, what needs a look (failed scans, an
+app with a sign of a threat or high Exposure, an update that reads worse, low scores,
+critical or high findings) and the latest scans. A
 row leads to its page: a target, then each finding on a page of its own.
 
 Every table sorts by clicking a column heading and has a search box. Both are done by
@@ -287,6 +288,36 @@ you ask; once you install the item, the sync takes the target over. Only an entr
 is in the catalog can be scanned from there. Names and descriptions are the publishers'
 own text, shown as plain text.
 
+### Threat and Exposure
+
+An integration or card is judged by Barkley's two readings, not by one score:
+
+- **Threat** counts only signs of malicious behavior: none, possible or found (sending
+  your data out of your home, a package known to be malware, hidden code that runs).
+- **Exposure**, 0 to 10, counts what lets someone who isn't an administrator in: pages
+  that skip Home Assistant's login, login tokens the app may hand out, known
+  vulnerabilities in its libraries, code it loads from another site while it runs. Low
+  is under 2, medium under 5, high from 5.
+
+The words follow both: **BORK BORK BORK** (a threat found) and **Grrrrr** (a possible
+one) whatever the Exposure; with none, **Good Boy** (low Exposure), **Needs training**
+(medium) or **Needs a leash** (high). The page says why, in Barkley's words. Barkley's
+0–100 score is still shown, as the capability score: what the code openly uses (the
+network, files, other integrations' data), which describes the app and judges nothing.
+
+`SCENTRY_HA_NETWORK` says where Home Assistant runs: `home` (the default), `shared` (a
+shared or work network, Exposure counts 1.25 times) or `internet` (reachable from
+outside through a port forward or a tunnel: 1.5 times, and a library vulnerability keeps
+its own severity, critical when CISA lists it as exploited, instead of medium at most).
+Findings in test scripts Home Assistant never loads are left out, as Barkley leaves them
+out of both readings.
+
+Barkley's checks have a key that changes when a newer Barkley would find something else.
+Two reports made with different checks (or another `SCENTRY_HA_NETWORK` exposure) are
+never compared: the update would seem to change what Barkley changed. When the runner
+starts with new checks, it scans each installed and offered version again, and works out
+the readings of stored scans from their reports, without fetching anything.
+
 ### What an app does with your data
 
 An integration's or card's page, and each of its scans, shows what Barkley's report says
@@ -338,19 +369,20 @@ What gets a message:
 
 | When | Default |
 |---|---|
-| An installed integration or card scores under `SCENTRY_NOTIFY_SCORE_BELOW` | 70: Very Sus and BORK |
-| An offered update does, or scores 10 points worse than the installed version (the message lists what it changes) | on |
-| The daily re-check finds a new advisory: newly under the threshold, 10 points worse, or a new high or critical vulnerability | on |
+| An installed integration or card shows a sign of a threat, or Exposure at `SCENTRY_NOTIFY_EXPOSURE` or above | high: Grrrrr, BORK and Needs a leash |
+| An offered update does, or reads worse than the installed version: a threat, or a higher Exposure level (the message lists what it changes) | on |
+| The daily re-check finds a new advisory: newly announced, readings worse, or a new high or critical vulnerability | on |
 | Every offered update, including the fine ones | `SCENTRY_NOTIFY_CLEAN_UPDATES=true` |
 | A repository (yours or not): new or reopened findings at `SCENTRY_NOTIFY_MIN_SEVERITY` or worse | high |
 | A target's scans start failing; the Home Assistant sync fails for 30 minutes | on |
 
 These are the defaults. A target's page has **Notifications**, where it can be muted or
-given its own threshold, severity, offered-update and failure settings; anything left
-blank follows the default.
+given its own Exposure level, severity, offered-update and failure settings; anything
+left blank follows the default.
 
-A result is announced once: a weekly rescan with the same verdict stays quiet, unless
-the score drops 10 points (a new advisory, say). Messages are digests. The notifier
+A result is announced once: a weekly rescan with the same result stays quiet, unless
+the readings get worse (a new advisory, say), or a repository's findings are new.
+An app Barkley couldn't give readings for counts as a failing scan. Messages are digests. The notifier
 waits for the scan queue to drain, for no longer than 15 minutes, so the first sync of
 a Home Assistant with thirty integrations sends one message, not thirty. Results more
 than a day old when the notifier sees them are not announced, so turning it on doesn't
@@ -491,7 +523,7 @@ What goes into the images is pinned:
   `docker/Dockerfile`, each checked against a sha256. Gitleaks is built there from
   its release commit with a current Go, because its own binaries are built with an
   old one. The Python ones (Semgrep,
-  GuardDog, Bandit, zizmor, Barkley) are in `docker/tools/<name>/`, each with a
+  Bandit, zizmor, Barkley) are in `docker/tools/<name>/`, each with a
   `uv.lock` that pins everything it needs, every file checked against its recorded
   hash, and each in its own environment. They install from wheels only, except Barkley,
   which isn't on PyPI: it is built from an exact commit, with a locked build backend.

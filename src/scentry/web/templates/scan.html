@@ -16,8 +16,8 @@
     {% if app and app.popularity %}{{ popularity(app.popularity) }}{% endif %}
   </div>
   <div class="grade-block">
-    {% if scan.status == "done" and scan.verdict %}<span class="grade big g-{{ scan.score|bucket }}">{{ scan.verdict }}</span>
-      <span class="score">score {{ scan.score }}{% if not scan.complete %} · incomplete{% endif %}</span>
+    {% if scan.status == "done" and scan.verdict %}{% set g = scan|shown %}<span class="grade big g-{{ g.tone }}" title="{{ g.title }}">{{ g.label }}</span>
+      <span class="score">{{ g.detail }}{% if not scan.complete %} · incomplete{% endif %}</span>
     {% else %}{{ result(scan, progress.get(scan.id)) }}{% endif %}
   </div>
 </div>
@@ -36,6 +36,15 @@
     {% for check in r.unfinished or [] %}<li><strong>{{ r.name }}</strong> › {{ check }}</li>{% endfor %}
   {% endfor %}
   </ul></div></div>
+{% endif %}
+{% if scan.status == "done" and scan.target.profile == "ha" and scan.verdict %}{% set g = scan|shown %}
+<section class="card" id="readings">
+  <div class="card-head"><h2>Threat and Exposure</h2></div>
+  <div class="card-body">
+    <p>{{ g.means }}</p>
+    {% if g.reasons %}<ul class="reasons">{% for kind, text in g.reasons %}<li><strong>{{ kind }}</strong>: {{ text }}</li>{% endfor %}</ul>{% endif %}
+  </div>
+</section>
 {% endif %}
 {% if scan.notice %}<p class="muted small">Notification: {{ {"sent": "sent", "quiet": "nothing worth one", "stale": "not sent, finished too long before the notifier saw it"}.get(scan.notice, scan.notice) }}</p>{% endif %}
 

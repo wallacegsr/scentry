@@ -99,3 +99,29 @@ def test_services_starting_together_migrate_once(engine):
     assert errors == []
     assert _version(engine) == _head()
     assert "targets" in inspect(engine).get_table_names()
+
+
+def test_a_score_threshold_becomes_an_exposure_level(engine):
+    from alembic import command
+
+    cfg = db._config()
+    with engine.begin() as conn:
+        cfg.attributes["connection"] = conn
+        command.upgrade(cfg, "0013")
+        for name, below in (("sooner", 90), ("worst only", 40), ("default", 70), ("unset", None)):
+            conn.execute(text("INSERT INTO targets (name, profile, source, interval_hours, "
+                              "enabled, created_at, origin, notify_muted, mine, watch_commits, "
+                              "notify_score_below) VALUES (:n, 'ha', 'a/b', 168, true, "
+                              "CURRENT_TIMESTAMP, 'hacs', false, true, true, :b)"),
+                         {"n": name, "b": below})  # fmt: skip
+    db.migrate(engine)
+    with Session(engine) as s:
+        got = {t.name: t.notify_exposure for t in s.query(Target)}
+    assert got == {"sooner": "medium", "worst only": "none", "default": None, "unset": None}
+    assert "notify_score_below" not in {c["name"] for c in inspect(engine).get_columns("targets")}
+
+    with engine.begin() as conn:  # and back
+        cfg.attributes["connection"] = conn
+        command.downgrade(cfg, "0013")
+        back = dict(conn.execute(text("SELECT name, notify_score_below FROM targets")).all())
+    assert back == {"sooner": 90, "worst only": 40, "default": None, "unset": None}

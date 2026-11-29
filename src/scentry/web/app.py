@@ -41,6 +41,7 @@ from scentry import (
     logs,
     notify,
     passwords,
+    readings,
     sarif,
     worker,
 )
@@ -313,6 +314,63 @@ def bucket(score: int | None) -> str:
     return next(letter for floor, letter in findings.GRADES if score >= floor).lower()
 
 
+def shown(scan: Scan | None) -> dict:
+    """How a scan's result is shown: the chip's colour (tone) and words (label), a note
+    beside it, what hovering says (title), the line under a page's big chip (detail), and
+    for an app Barkley's reasons. A repository is graded by its score; an app by Barkley's
+    Threat and Exposure readings, its capability score only described."""
+    if scan is None or not scan.verdict:
+        return {"tone": "none", "label": "–", "note": "", "title": "", "detail": "not graded yet",
+                "reasons": [], "means": ""}  # fmt: skip
+    score = scan.score
+    if scan.target.profile != "ha":
+        return {"tone": bucket(score), "label": scan.verdict, "title": f"score {score}",
+                "note": "" if score is None else str(score), "detail": f"score {score}",
+                "reasons": [], "means": ""}  # fmt: skip
+    rd = scan.readings
+    capability = f"capability score {score}" if score is not None else ""
+    if not readings.valid(rd):
+        error = rd.get("error") if isinstance(rd, dict) else None
+        why = (f"Barkley couldn't work out its Threat and Exposure readings: {error}" if error
+               else "Barkley's Threat and Exposure readings aren't worked out yet")  # fmt: skip
+        return {"tone": "none", "label": scan.verdict, "note": "no readings", "title": why,
+                "detail": " · ".join(x for x in ("no readings", capability) if x),
+                "reasons": [], "means": why}  # fmt: skip
+    threat, level = rd["threat_level"], rd["exposure_level"]
+    exposure = readings.number(rd.get("exposure"))
+    where = {"shared": "on a shared or work network",
+             "internet": "reachable from the internet"}.get(rd.get("network"), "")  # fmt: skip
+    return {
+        "tone": readings.tone(rd), "label": readings.verdict(rd),
+        "note": f"Threat {threat}" if threat != "none" else f"Exposure {exposure}",
+        "title": f"{readings.summary(rd)}; {capability}".rstrip("; "),
+        "detail": " · ".join(x for x in (f"Threat {threat}",
+                                         f"Exposure {exposure} of 10 ({level})",
+                                         capability) if x),  # fmt: skip
+        "reasons": readings.reasons(rd),
+        "means": readings.means(rd)[:1].upper() + readings.means(rd)[1:]
+                 + (f", with Home Assistant {where}" if where else "") + ".",
+    }  # fmt: skip
+
+
+def standing(scan: Scan | None) -> float | None:
+    """A scan's result as a number to sort by, higher is better: a repository's score; an
+    app's readings (readings.standing). None without one."""
+    if scan is None or scan.status != "done":
+        return None
+    if scan.target.profile == "ha":
+        return readings.standing(scan.readings)
+    return scan.score
+
+
+# How an app tab's results add up on the overview, best first: (key, colour, words).
+APP_BARS = [(k, readings.TONES[k], readings.WORDS[k])
+            for k in ("low", "medium", "high", "possible", "found")] + [
+    ("none", "none", "no readings")]  # fmt: skip
+REPO_BARS = [(g, g, g.upper()) for g in ("a", "b", "c", "d", "f")] + [
+    ("none", "none", "not graded")]  # fmt: skip
+
+
 def _trusted(host: str, cidrs: list[str]) -> bool:
     try:
         ip = ipaddress.ip_address(host)
@@ -436,6 +494,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     templates.env.filters["ago"] = ago
     templates.env.filters["every"] = every
     templates.env.filters["bucket"] = bucket
+    templates.env.filters["shown"] = shown
     templates.env.filters["scan_links"] = scan_links
     templates.env.filters["marks"] = marks
     templates.env.filters["level_name"] = level_name
@@ -576,8 +635,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             })  # fmt: skip
         return rows
 
-    def score_of(row: dict) -> int | None:
-        return row["graded"].score if row["graded"] else None
+    def score_of(row: dict) -> float | None:
+        return standing(row["graded"])
 
     def last_of(row: dict) -> datetime.datetime | None:
         return row["finished"].finished_at if row["finished"] else None
@@ -593,13 +652,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         g, offered, sev = row["graded"], row["offered"], row["sev"]
         if row["failed"]:
             why.append("its last scan failed")
-        if g and g.score is not None and g.score < 70:
+        if row["target"].profile == "ha":
+            if g and readings.needs_a_look(g.readings):
+                why.append(f"{readings.verdict(g.readings)}: {readings.summary(g.readings)}")
+            elif g and not readings.valid(g.readings):
+                why.append("no readings from Barkley")
+        elif g and g.score is not None and g.score < 70:
             why.append(f"scores {g.score}")
         if g and not g.complete:
             why.append("a scanner didn't finish")
-        if offered and offered.status == "done" and offered.score is not None and (
-                offered.score < 70 or (g and g.score is not None and offered.score < g.score)):
-            why.append(f"update {row['target'].available_version} scores {offered.score}")
+        if offered and offered.status == "done" and readings.valid(offered.readings) and (
+                readings.needs_a_look(offered.readings)
+                or (g and readings.worse(offered.readings, g.readings))):
+            why.append(f"update {row['target'].available_version}: "
+                       f"{readings.verdict(offered.readings)}")  # fmt: skip
         bad = sev.get("critical", 0) + sev.get("high", 0)
         if bad:
             why.append(f"{bad} critical or high open")
@@ -618,10 +684,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         summary = {}
         for key in TABS:
             mine = [r for r in rows if r["tab"] == key]
-            grades: dict[str, int] = {}
+            apps = TAB_PROFILE.get(key, "ha") == "ha"  # Installed and Others: apps
+            got: collections.Counter = collections.Counter()
             for r in mine:
-                b = bucket(score_of(r)) if r["graded"] else "none"
-                grades[b] = grades.get(b, 0) + 1
+                g = r["graded"]
+                if apps:
+                    got[(readings.decides(g.readings) if g else None) or "none"] += 1
+                else:
+                    got[bucket(g.score) if g else "none"] += 1
+            grades = [{"fill": fill, "label": label, "n": got[k]}
+                      for k, fill, label in (APP_BARS if apps else REPO_BARS) if got[k]]
             sev: dict[str, int] = {}
             for r in mine:
                 for s, n in r["sev"].items():
@@ -643,7 +715,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             .order_by(Scan.finished_at.desc()).limit(12)
         ).all()  # fmt: skip
         recent = view(request.query_params, recent_scans, prefix="recent_", anchor="recent",
-                      sorts={"target": lambda s: s.target.name, "score": lambda s: s.score,
+                      sorts={"target": lambda s: s.target.name, "score": standing,
                              "version": lambda s: s.ref, "finished": lambda s: s.finished_at},
                       default="finished", default_desc=True, desc_first=("score", "finished"),
                       text=lambda s: [s.target.name, s.ref, s.verdict, s.status,
@@ -684,8 +756,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             sorts["installed"] = lambda r: r["target"].installed_version
             sorts["kind"] = lambda r: r["target"].hacs_kind
             sorts["update"] = lambda r: (
-                (r["offered"].score if r["offered"] else None) if r["target"].update_offered
-                else None)  # fmt: skip
+                standing(r["offered"]) if r["target"].update_offered else None)
         elif tab == "others":
             sorts["kind"] = lambda r: r["target"].hacs_kind
         table = view(request.query_params, rows, sorts=sorts, default="name",
@@ -893,8 +964,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                      default_desc=True, desc_first=("stars", "result"),
                      sorts={"name": lambda i: i.name, "version": lambda i: i.version,
                             "stars": lambda i: i.stars,
-                            "result": lambda i: (g.score if (g := graded.get(i.repo.lower()))
-                                                 else None)},
+                            "result": lambda i: standing(graded.get(i.repo.lower()))},
                      text=lambda i: [i.name, i.repo, i.description])  # fmt: skip
         return page(request, session, "marketplace.html", tab="marketplace", table=table,
                     total=total, q=q, kind=kind, targets=targets, graded=graded, busy=busy,
@@ -1020,7 +1090,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                          *i.also])  # fmt: skip
         scans = view(params, target.scans[:25], prefix="scans_", anchor="scans",
                      default="id", default_desc=True, desc_first=("id", "score", "finished"),
-                     sorts={"id": lambda s: s.id, "score": lambda s: s.score,
+                     sorts={"id": lambda s: s.id, "score": standing,
                             "version": lambda s: s.ref, "finished": lambda s: s.finished_at},
                      text=lambda s: [str(s.id), s.ref, s.commit_sha, s.verdict, s.status,
                                      s.kind])  # fmt: skip
@@ -1176,7 +1246,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def target_notify(
         target_id: int,
         muted: str = Form(""),
-        score_below: str = Form(""),
+        exposure: str = Form(""),
         min_severity: str = Form(""),
         clean_updates: str = Form(""),
         failures: str = Form(""),
@@ -1189,13 +1259,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         def choice(value: str) -> bool | None:
             return {"on": True, "off": False}.get(value)
 
-        score = score_below.strip()
-        if score and not (score.isdigit() and 1 <= int(score) <= 100):
-            raise HTTPException(400, "The score is a whole number from 1 to 100.")
+        if exposure and exposure not in readings.ANNOUNCE:
+            raise HTTPException(400, "Unknown Exposure level.")
         if min_severity and min_severity not in SEVERITIES[:-1]:  # not "info"
             raise HTTPException(400, "Unknown severity.")
         target.notify_muted = muted == "on"
-        target.notify_score_below = int(score) if score else None
+        target.notify_exposure = exposure or None
         target.notify_min_severity = min_severity or None
         target.notify_clean_updates = choice(clean_updates)
         target.notify_failures = choice(failures)

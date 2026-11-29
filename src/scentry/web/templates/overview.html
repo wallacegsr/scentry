@@ -2,14 +2,15 @@
 {% from "_macros.html" import icon, grade, result, since, th, search, export_button, export_dialog %}
 {% block title %}Overview · Scentry{% endblock %}
 
-{# One tab's grades as a bar: a rect per grade, as wide as its share. #}
+{# One tab's results as a bar: a rect per result (a letter grade, or Barkley's words for an
+   app), as wide as its share. #}
 {% macro gradebar(grades, total) -%}
 {%- set ns = namespace(x=0) -%}
 <svg class="gradebar" viewBox="0 0 100 10" preserveAspectRatio="none" role="img"
-  aria-label="{% for b in ('a','b','c','d','f','none') if grades.get(b) %}{{ grades[b] }} {{ b.upper() if b != 'none' else 'not graded' }}{{ ', ' if not loop.last }}{% endfor %}">
-  {%- for b in ("a", "b", "c", "d", "f", "none") if grades.get(b) %}
-  {%- set w = grades[b] / total * 100 %}
-  <rect class="fill-{{ b }}" x="{{ '%.3f'|format(ns.x) }}" y="0" width="{{ '%.3f'|format(w) }}" height="10"/>
+  aria-label="{% for b in grades %}{{ b.n }} {{ b.label }}{{ ', ' if not loop.last }}{% endfor %}">
+  {%- for b in grades %}
+  {%- set w = b.n / total * 100 %}
+  <rect class="fill-{{ b.fill }}" x="{{ '%.3f'|format(ns.x) }}" y="0" width="{{ '%.3f'|format(w) }}" height="10"/>
   {%- set ns.x = ns.x + w %}
   {%- endfor %}
 </svg>
@@ -47,8 +48,8 @@
     {% if s.count %}
     {{ gradebar(s.grades, s.count) }}
     <div class="legend">
-      {% for b in ("a", "b", "c", "d", "f", "none") if s.grades.get(b) %}
-      <span><i class="fill-{{ b }}"></i>{{ s.grades[b] }} {{ b.upper() if b != "none" else "not graded" }}</span>
+      {% for b in s.grades %}
+      <span><i class="fill-{{ b.fill }}"></i>{{ b.n }} {{ b.label }}</span>
       {% endfor %}
     </div>
     {% else %}
@@ -93,7 +94,7 @@
         <td class="opt small">{{ since(r.finished.finished_at if r.finished else none, now) }}</td>
       </tr>
     {% else %}
-      <tr><td colspan="5" class="empty">{% if flag.q %}Nothing matches.{% else %}Nothing needs a look: no failed scans, low scores or critical findings.{% endif %}</td></tr>
+      <tr><td colspan="5" class="empty">{% if flag.q %}Nothing matches.{% else %}Nothing needs a look: no failed scans, apps Barkley growls at or would leash, low scores or critical findings.{% endif %}</td></tr>
     {% endfor %}
     </tbody>
   </table>

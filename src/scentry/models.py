@@ -53,7 +53,8 @@ class Target(Base):
     # Notifications about this target. Muted: none at all. The rest override the
     # notifier's SCENTRY_NOTIFY_* defaults; None = use the default.
     notify_muted: Mapped[bool] = mapped_column(default=False, server_default=false())
-    notify_score_below: Mapped[int | None] = mapped_column(default=None)  # ha
+    # ha: announce Exposure from this level (medium, high), or "none": only threats.
+    notify_exposure: Mapped[str | None] = mapped_column(String(10), default=None)
     notify_min_severity: Mapped[str | None] = mapped_column(String(10), default=None)  # owned
     notify_clean_updates: Mapped[bool | None] = mapped_column(default=None)  # ha, installed
     notify_failures: Mapped[bool | None] = mapped_column(default=None)
@@ -106,8 +107,17 @@ class Scan(Base):
     # False when a scanner was missing, failed or timed out: such a scan never gets
     # the top grade.
     complete: Mapped[bool] = mapped_column(default=False)
+    # Profile "owned": the scan's score (0-100), its verdict the letter grade. Profile
+    # "ha": Barkley's capability score (what the code openly uses, not a judgment); the
+    # verdict is Barkley's dog words, from the readings.
     score: Mapped[int | None] = mapped_column(default=None)
     verdict: Mapped[str | None] = mapped_column(String(100), default=None)
+    # Profile "ha": Barkley's Threat and Exposure readings (scentry/readings.py), what
+    # an app is judged by. None: not worked out yet; {"error": ...}: Barkley couldn't.
+    readings: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
+    # The scan-logic key of the Barkley that made the report: when the installed Barkley
+    # has another, it would find something else, and the version is scanned again.
+    logic: Mapped[str | None] = mapped_column(String(100), default=None)
     error: Mapped[str | None] = mapped_column(Text, default=None)
     scanner_runs: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
     report: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)

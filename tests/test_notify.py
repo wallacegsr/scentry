@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 from sqlalchemy import select
 
-from scentry import db, findings, notify
+from scentry import db, findings, notify, readings
 from scentry.config import Settings
 from scentry.models import Finding, HassSync, NotifyState, Scan, Target, utcnow
 from scentry.scanners.base import RawFinding, ScannerRun
@@ -77,12 +77,41 @@ def ha_target(session, **kw):
     return t
 
 
-def scan(session, target, ref, score=None, *, status="done", at=NOW, report=None, error=None):
-    verdict = None if score is None else (
-        "Good Boy" if score >= 90 else "Kinda Sus" if score >= 70 else
-        "Very Sus" if score >= 40 else "BORK BORK BORK")  # fmt: skip
+PHRASE = "sends your Home Assistant data out of your home"
+TOKENS = ("It works with Home Assistant login tokens. A token handed to another site could "
+          "let it in.")  # fmt: skip
+
+
+def R(level="low", exposure=None):  # noqa: N802
+    """Barkley's readings, by the one that decides the words: low, medium or high Exposure,
+    or a possible or found threat. Shaped as Barkley's are: with a threat, its reasons
+    start with the threat's sentence."""
+    threat = level if level in ("possible", "found") else "none"
+    if exposure is None:
+        exposure = {"medium": 3.5, "high": 6.0}.get(level, 1.0)
+    why = [TOKENS] if exposure >= 2 else []
+    if threat == "found":
+        why = [f"It {PHRASE}."]
+    elif threat == "possible":
+        why = [f"This may be a sign of malicious behavior. It {PHRASE}.", *why]
+    return {"threat": {"none": 0.0, "possible": 3.0, "found": 8.0}[threat],
+            "threat_level": threat, "exposure": exposure,
+            "exposure_level": "low" if exposure < 2 else "medium" if exposure < 5 else "high",
+            "threat_reason": PHRASE if threat != "none" else "", "exposure_reasons": why,
+            "complete": True, "network": "home", "barkley": "0.15.0"}  # fmt: skip
+
+
+def scan(session, target, ref, result=None, *, status="done", at=NOW, report=None, error=None):
+    """A finished scan. `result`: an app's readings (its capability score is never
+    judged), or a repository's score."""
+    rd = result if isinstance(result, dict) else None
+    score = 72 if rd is not None else result
+    verdict = readings.verdict(rd) if rd is not None else None if score is None else (
+        "A" if score >= 90 else "B" if score >= 80 else "C" if score >= 70 else "F")  # fmt: skip
     s = Scan(target_id=target.id, ref=ref, status=status, score=score, verdict=verdict,
              finished_at=at, complete=True, report=report, error=error)  # fmt: skip
+    if rd is not None:
+        s.readings = rd
     session.add(s)
     session.commit()
     return s
@@ -105,28 +134,50 @@ def test_installed_version_announced_once(session, settings):
     report = {"findings": [
         {"severity": "critical", "title": "Runs <code> from @someone", "file": "x/__init__.py",
          "line": 3},
+        {"severity": "high", "title": "only in a test", "file": "tests/t.py",
+         "tags": ["test-code"]},
         {"severity": "low", "title": "minor"}]}  # fmt: skip
-    first = scan(session, t, "1.0.0", 30, report=report)
+    first = scan(session, t, "1.0.0", R("high"), report=report)
     item = notify.evaluate(session, first, settings)
     assert item.level == "failure" and item.head == "Installed in Home Assistant"
-    assert "Auto Backup (jc/auto-backup) 1.0.0 scores 30, BORK BORK BORK" in item.text
-    assert item.lines == ["critical: Runs code from someone (barkley) in x/__init__.py:3"]
+    assert ("Auto Backup (jc/auto-backup) 1.0.0 rated Needs a leash (Threat none, "
+            "Exposure 6)") in item.text  # fmt: skip
+    # Why, in Barkley's words, then its worst findings (not those in a test script).
+    assert item.lines == ["Exposure: It works with Home Assistant login tokens.",
+                          "critical: Runs code from someone (barkley) in x/__init__.py:3"]
 
-    # The weekly rescan says the same: quiet. Ten points worse: said again.
-    assert notify.evaluate(session, scan(session, t, "1.0.0", 32), settings) is None
-    worse = notify.evaluate(session, scan(session, t, "1.0.0", 20), settings)
-    assert "(was 32, BORK BORK BORK)" in worse.text
-    # A fine one is never announced.
-    assert notify.evaluate(session, scan(session, t, "1.0.0", 95), settings) is None
+    # The weekly rescan reads the same: quiet. A threat: said again.
+    assert notify.evaluate(session, scan(session, t, "1.0.0", R("high", 6.5)), settings) is None
+    worse = notify.evaluate(session, scan(session, t, "1.0.0", R("found")), settings)
+    assert ", was Needs a leash (Threat none, Exposure 6.5)" in worse.text
+    assert worse.lines[0] == f"Threat: It {PHRASE}."
+    # A fine one is never announced, nor one that only got better.
+    assert notify.evaluate(session, scan(session, t, "1.0.0", R("medium")), settings) is None
+    assert notify.evaluate(session, scan(session, t, "1.0.0", R("low")), settings) is None
+
+
+def test_a_possible_threat_says_what_the_app_does(session, settings):
+    item = notify.evaluate(session, scan(session, ha_target(session), "1.0.0", R("possible")),
+                           settings)  # fmt: skip
+    assert item.level == "failure" and "rated Grrrrr (Threat possible" in item.text
+    assert item.lines == [f"Threat: It {PHRASE}."]  # not Barkley's lead-in sentence
+
+
+def test_an_app_without_readings_counts_as_failing(session, settings):
+    t = ha_target(session)
+    scan(session, t, "1.0.0", R("low"))
+    item = notify.evaluate(session, scan(session, t, "1.0.0", {"error": "boom"}), settings)
+    assert item.head == "Scan failed" and item.lines == ["Barkley couldn't give its readings boom"]
 
 
 def test_offered_update(session, settings):
     t = ha_target(session, available_version="1.1.0")
-    scan(session, t, "1.0.0", 95)
-    worse = notify.evaluate(session, scan(session, t, "1.1.0", 80), settings)
-    assert worse.level == "warning" and "installed 1.0.0 scored 95, Good Boy" in worse.text
+    scan(session, t, "1.0.0", R("low"))
+    worse = notify.evaluate(session, scan(session, t, "1.1.0", R("medium")), settings)
+    assert worse.level == "warning"
+    assert "installed 1.0.0 rated Good Boy (Threat none, Exposure 1)" in worse.text
     assert worse.head == "Update offered: look before installing"
-    fine = scan(session, t, "1.1.0", 93)
+    fine = scan(session, t, "1.1.0", R("low", 1.5))
     assert notify.evaluate(session, fine, settings) is None
     settings.notify_clean_updates = True
     item = notify.evaluate(session, fine, settings)
@@ -169,21 +220,24 @@ def test_failures_announced_when_they_start(session, settings):
 
 def test_a_target_overrides_the_defaults(session, settings):
     t = ha_target(session)
-    kinda = scan(session, t, "1.0.0", 75)  # Kinda Sus: under 70 is the default threshold
-    assert notify.evaluate(session, kinda, settings) is None
-    t.notify_score_below = 90  # this one I want to hear about sooner
-    assert "scores 75, Kinda Sus" in notify.evaluate(session, kinda, settings).text
+    medium = scan(session, t, "1.0.0", R("medium"))  # the default announces high Exposure
+    assert notify.evaluate(session, medium, settings) is None
+    t.notify_exposure = "medium"  # this one I want to hear about sooner
+    assert "rated Needs training (Threat none, Exposure 3.5)" in notify.evaluate(
+        session, medium, settings).text  # fmt: skip
+    t.notify_exposure = "none"  # ... or only for a threat: not even when it gets worse
+    assert notify.evaluate(session, scan(session, t, "1.0.0", R("high")), settings) is None
+    assert notify.evaluate(session, scan(session, t, "1.0.0", R("possible")), settings).text
     t.notify_muted = True  # ... or not at all
-    assert notify.evaluate(session, kinda, settings) is None
-    assert notify.evaluate(session, scan(session, t, "1.0.0", 10), settings) is None
+    assert notify.evaluate(session, scan(session, t, "1.0.0", R("found")), settings) is None
     t.notify_muted = False
     t.notify_failures = False
     assert notify.evaluate(session, scan(session, t, "1.0.0", status="failed"), settings) is None
 
     # Every offered update of this one, though the default is only the bad ones.
     up = ha_target(session, name="Weather", source="a/weather", available_version="2.0.0")
-    scan(session, up, "1.0.0", 95)
-    fine = scan(session, up, "2.0.0", 94)
+    scan(session, up, "1.0.0", R("low"))
+    fine = scan(session, up, "2.0.0", R("low", 1.2))
     assert notify.evaluate(session, fine, settings) is None
     up.notify_clean_updates = True
     assert notify.evaluate(session, fine, settings).head == "Update offered: looks fine"
@@ -203,21 +257,21 @@ def test_my_code_threshold_per_target(session, settings):
 
 
 def test_rules_record_the_defaults_for_the_portal(settings):
-    settings.notify_score_below = 90
+    settings.notify_exposure = "medium"
     assert notify.Rules.defaults(settings).as_dict() == {
-        "score_below": 90, "min_severity": "high", "clean_updates": False, "failures": True}
+        "exposure": "medium", "min_severity": "high", "clean_updates": False, "failures": True}
 
 
 def test_collect_marks_quiet_and_stale_and_waits_for_busy_targets(session, settings):
     t = ha_target(session)
-    old = scan(session, t, "1.0.0", 20, at=NOW - datetime.timedelta(days=2))
-    fine = scan(session, t, "1.0.0", 95)
-    bad = scan(session, t, "1.0.0", 20)
+    old = scan(session, t, "1.0.0", R("found"), at=NOW - datetime.timedelta(days=2))
+    fine = scan(session, t, "1.0.0", R("low"))
+    bad = scan(session, t, "1.0.0", R("found"))
     busy = scan(session, t, "1.1.0", status="queued", at=None)
     assert notify.collect(session, settings, NOW) == []  # its target still has a scan to run
     assert old.notice == "stale" and fine.notice is None
     busy.status = "done"
-    busy.score, busy.finished_at = 99, NOW
+    busy.score, busy.readings, busy.verdict, busy.finished_at = 99, R("low"), "Good Boy", NOW
     items = notify.collect(session, settings, NOW)
     assert [i.scan_id for i in items] == [bad.id]
     assert (fine.notice, bad.notice, busy.notice) == ("quiet", None, "quiet")
@@ -231,20 +285,21 @@ def test_digest_waits_for_the_queue_then_goes_once(session, settings, receiver):
     sender = notify.Sender(f"json://127.0.0.1:{r.port}/hook")
     a = ha_target(session)
     b = ha_target(session, name="Cards", source="x/cards", hacs_kind="card")
-    first = scan(session, a, "1.0.0", 30)
+    first = scan(session, a, "1.0.0", R("found"))
     scan(session, b, "1.0.0", status="queued", at=None)  # the queue isn't empty
     assert notify.run_once(session, sender, settings, NOW) is False
     assert r.posts == []
 
     for s in session.scalars(select(Scan).where(Scan.status == "queued")):
-        s.status, s.score, s.verdict, s.finished_at = "done", 50, "Very Sus", NOW
+        s.status, s.score, s.finished_at = "done", 50, NOW
+        s.readings, s.verdict = R("high"), "Needs a leash"
     session.commit()
     assert notify.run_once(session, sender, settings, NOW + MIN) is True
     [post] = r.posts
     assert post["path"] == "/hook" and post["title"] == "Scentry: 2 notices"
     assert post["type"] == "failure"
-    assert "Auto Backup (jc/auto-backup) 1.0.0 scores 30" in post["message"]
-    assert "\n\nInstalled in Home Assistant: x/cards 1.0.0 scores 50" in post["message"]
+    assert "Auto Backup (jc/auto-backup) 1.0.0 rated BORK BORK BORK" in post["message"]
+    assert "\n\nInstalled in Home Assistant: x/cards 1.0.0 rated Needs a leash" in post["message"]
     assert f"https://scentry.lan/scans/{first.id}" in post["message"]
     assert notify.run_once(session, sender, settings, NOW + 2 * MIN) is False  # said once
     assert len(r.posts) == 1
@@ -254,7 +309,7 @@ def test_digest_waits_for_the_queue_then_goes_once(session, settings, receiver):
 def test_waits_no_longer_than_the_deadline(session, settings, receiver):
     r = receiver()
     sender = notify.Sender(f"json://127.0.0.1:{r.port}/")
-    scan(session, ha_target(session), "1.0.0", 30)
+    scan(session, ha_target(session), "1.0.0", R("found"))
     other = ha_target(session, source="o/busy")
     scan(session, other, "1.0.0", status="running", at=None)
     assert notify.run_once(session, sender, settings, NOW) is False
@@ -267,7 +322,7 @@ def test_failed_send_backs_off_and_hides_secrets(session, settings, receiver):
     r = receiver(status=500)
     sender = notify.Sender(f"json://127.0.0.1:{r.port}/hook/SuperSecretToken?key=hunter22")
     assert (sender.services, sender.invalid) == (1, 0)
-    s = scan(session, ha_target(session), "1.0.0", 30)
+    s = scan(session, ha_target(session), "1.0.0", R("found"))
     assert notify.run_once(session, sender, settings, NOW) is False
     state = session.get(NotifyState, 1)
     assert state.failures == 1 and state.error and s.notice is None

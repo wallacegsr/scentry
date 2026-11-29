@@ -41,11 +41,13 @@
 {%- if dt %}<time datetime="{{ dt.isoformat() }}Z" title="{{ when(dt) }}">{{ dt|ago(now) }}</time>{% else %}<span class="muted">–</span>{% endif -%}
 {%- endmacro %}
 
-{# A scan's result: the grade chip (coloured by score) and the score. #}
+{# A scan's result: the grade chip and a note beside it. A repository: its letter grade,
+   coloured by score, and the score. An app: Barkley's dog words, coloured by its Threat
+   and Exposure readings, and the reading that decides them. #}
 {% macro grade(scan, big=false) -%}
-{%- if scan and scan.verdict -%}
-<span class="result"><span class="grade g-{{ scan.score|bucket }}{{ ' big' if big }}" title="score {{ scan.score }}">{{ scan.verdict }}</span>
-{%- if scan.score is not none %}<span class="score">{{ scan.score }}</span>{% endif %}</span>
+{%- if scan and scan.verdict -%}{%- set g = scan|shown -%}
+<span class="result"><span class="grade g-{{ g.tone }}{{ ' big' if big }}" title="{{ g.title }}">{{ g.label }}</span>
+{%- if g.note %}<span class="score">{{ g.note }}</span>{% endif %}</span>
 {%- if not scan.complete %} <span class="pill warn" title="A scanner was missing, failed or timed out">incomplete</span>{% endif %}
 {%- else -%}<span class="muted">not graded</span>{%- endif -%}
 {%- endmacro %}

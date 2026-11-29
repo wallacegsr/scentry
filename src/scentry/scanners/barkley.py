@@ -18,12 +18,15 @@ import json
 import re
 import shutil
 import subprocess
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from scentry import proc, sarif
 from scentry.models import SEVERITY_RANK, utcnow
+from scentry.readings import clean as clean_readings
+from scentry.readings import valid as valid_readings
 from scentry.scanners.base import RawFinding, ScanContext, Scanner, ScannerRun
 
 SUPPORTED_SCHEMA = 1
@@ -76,6 +79,10 @@ class Barkley(Scanner):
             store = ctx.settings.barkley_store
         else:
             cmd = ["sniff-test", "scan", str(ctx.tree)]
+        if ctx.settings.ha_network == "internet":
+            # Weighs ways in from outside up, and keeps a library vulnerability's own rating
+            # (on a home or work network Barkley counts it as medium at most).
+            cmd += ["--exposure", "public"]
         cmd += ["-o", str(out)]
         # In the store, the scan keeps the packages it resolved, for advisory re-checks.
         # (Barkley names the stored scan only when not printing JSON.)
@@ -97,15 +104,27 @@ class Barkley(Scanner):
             )
         stored = _STORED.search(res.stderr or "") if store else None
         detail = f"sniff-test {(report.get('tool') or {}).get('version', '?')}"
-        if unfinished := unfinished_checks(report):
-            detail += "; didn't finish: " + "; ".join(unfinished)
+        if tests := test_findings(report):
+            detail += (f"; {tests} finding{'s' if tests != 1 else ''} in test scripts Home "
+                       "Assistant never loads, left out")  # fmt: skip
+        unfinished = unfinished_checks(report)
         kept = {k: v for k, v in report.items() if k not in _DROP}
+        rd = None
+        if ctx.profile == "ha":  # the verdict on someone else's app
+            rd = readings(kept, ctx.out_dir, ctx.settings.scanner_timeout,
+                          ctx.settings.ha_network)  # fmt: skip
+            if not valid_readings(rd):
+                unfinished.append("readings (" + str((rd or {}).get("error") or
+                                                     "Barkley couldn't be asked") + ")")
+        if unfinished:
+            detail += "; didn't finish: " + "; ".join(unfinished)
         return ScannerRun(
             self.name,
             "ok",
             detail=detail,
             findings=findings_of(report),
             extra={
+                "readings": rd,
                 "score": report.get("score"),
                 "verdict": (report.get("verdict") or {}).get("label"),
                 "complete": bool(report.get("complete")),
@@ -127,8 +146,31 @@ def unfinished_checks(report: dict) -> list[str]:
             if isinstance(a, dict) and a.get("state") in ("error", "skipped")]  # fmt: skip
 
 
+TEST_CODE = "test-code"  # Barkley's tag for a finding in a test script HA never loads
+
+
+def _is_test(f: dict) -> bool:
+    tags = f.get("tags")
+    return isinstance(tags, list) and TEST_CODE in tags
+
+
 def findings_of(report: dict) -> list[RawFinding]:
-    return [raw_finding(f) for f in report.get("findings") or [] if isinstance(f, dict)]
+    """The report's findings, as the portal keeps them. Those in test scripts Home
+    Assistant never loads are left out: Barkley shows them apart and counts them nowhere."""
+    return [raw_finding(f) for f in report.get("findings") or []
+            if isinstance(f, dict) and not _is_test(f)]  # fmt: skip
+
+
+def test_findings(report: dict) -> int:
+    return sum(1 for f in report.get("findings") or [] if isinstance(f, dict) and _is_test(f))
+
+
+def logic_of(report: Any) -> str | None:
+    """The scan-logic key a report was made with (Barkley 0.14.1 on): it changes when a
+    newer Barkley would find something else. None for older reports."""
+    tool = report.get("tool") if isinstance(report, dict) else None
+    key = tool.get("logic") if isinstance(tool, dict) else None
+    return key if isinstance(key, str) and key else None
 
 
 class BarkleyError(Exception):
@@ -256,6 +298,65 @@ def clean_plain(result: dict) -> dict:
     return {"version": PLAIN_VERSION, "barkley": sarif.clean(result.get("barkley"), 40),
             "rules": rules, "can_do": _texts(result.get("can_do"), 40, 200),
             "data_labels": labels, "ports": ports, "privacy": notes}  # fmt: skip
+
+
+READINGS_VERSION = 1
+
+
+def _ask(args: list[str], work: Path, name: str, timeout: int) -> Any:
+    """Run barkley_readings.py with Barkley's interpreter; its JSON answer, or None."""
+    python = barkley_python()
+    if python is None:
+        return None
+    out = work / name
+    out.unlink(missing_ok=True)
+    script = Path(__file__).with_name("barkley_readings.py")
+    try:
+        proc.run([python, "-I", str(script), *args, str(out)], cwd=work, timeout=timeout)
+        return json.loads(out.read_text("utf-8"))
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+    finally:
+        out.unlink(missing_ok=True)
+
+
+def readings(report: dict, work: Path, timeout: int, network: str) -> dict | None:
+    """Barkley's Threat and Exposure readings for one of its reports (barkley_readings.py):
+    read from the report alone, so a stored report can be asked again. None when Barkley
+    couldn't be asked; {"error": ..., "barkley": ...} when it couldn't say."""
+    src = work / "readings-report.json"
+    src.write_text(json.dumps(report), "utf-8")
+    try:
+        result = _ask([str(src), network], work, "readings.json", min(timeout, 120))
+    finally:
+        src.unlink(missing_ok=True)
+    if result is None:
+        return None
+    if isinstance(result, dict) and "readings" in result and result.get(
+            "version") != READINGS_VERSION:  # fmt: skip
+        return {"error": f"unsupported readings version {result.get('version')!r}",
+                "barkley": sarif.clean(result.get("barkley"), 40)}  # fmt: skip
+    return clean_readings(result)
+
+
+_ABOUT: dict = {}
+
+
+def about() -> dict | None:
+    """The installed Barkley's version and scan-logic key ({"barkley", "logic"}), asked
+    once per process (both change only with a new image) and asked again while it can't
+    be: None then."""
+    if _ABOUT:
+        return dict(_ABOUT)
+    with tempfile.TemporaryDirectory(prefix="barkley-about-") as tmp:
+        result = _ask(["about"], Path(tmp), "about.json", 60)
+    if not isinstance(result, dict) or result.get("version") != READINGS_VERSION:
+        return None
+    logic = result.get("logic")
+    if not isinstance(logic, str) or not logic:
+        return None
+    _ABOUT.update(barkley=sarif.clean(result.get("barkley"), 40), logic=sarif.clean(logic, 100))
+    return dict(_ABOUT)
 
 
 def barkley_python() -> str | None:

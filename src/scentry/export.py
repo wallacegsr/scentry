@@ -96,8 +96,11 @@ def scan_dict(s: Scan, *, report: bool = True) -> dict[str, Any]:
         "started_at": _iso(s.started_at),
         "finished_at": _iso(s.finished_at),
         "complete": s.complete,
+        # Home Assistant: Barkley's capability score, and the dog words from its readings.
         "score": s.score,
         "verdict": s.verdict,
+        "readings": s.readings,  # Barkley's Threat and Exposure (Home Assistant targets)
+        "logic": s.logic,  # the scan-logic key of the Barkley that made the report
         "error": s.error,
         "scanner_runs": s.scanner_runs or [],
         "kind": s.kind,  # "recheck": advisories asked again for scan recheck_of
@@ -141,7 +144,7 @@ def target_dict(session: Session, target: Target, *, scans: int = SCANS_PER_TARG
         "watch_commits": target.watch_commits if target.profile == "owned" else None,
         "head_sha": target.head_sha,  # the branch's commit when last asked
         # This target's own notification settings; null = the notifier's default.
-        "notify": {"muted": target.notify_muted, "score_below": target.notify_score_below,
+        "notify": {"muted": target.notify_muted, "exposure": target.notify_exposure,
                    "min_severity": target.notify_min_severity,
                    "clean_updates": target.notify_clean_updates,
                    "failures": target.notify_failures},  # fmt: skip

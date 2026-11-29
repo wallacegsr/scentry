@@ -52,6 +52,12 @@ class Settings(BaseSettings):
     # Barkley's scan store, which keeps the packages each scan resolved. The runner
     # image sets it (on the /cache volume); unset, there are no advisory re-checks.
     barkley_store: str = ""
+    # Where Home Assistant runs, for Barkley's Exposure reading: home (only you and your
+    # household can reach it), shared (a shared or work network: Exposure counts 1.25
+    # times) or internet (reachable from outside, through a port forward or a tunnel:
+    # 1.5 times, and a library vulnerability keeps its own severity instead of medium at
+    # most). Changing it to or from internet rescans every installed and offered version.
+    ha_network: Literal["home", "shared", "internet"] = "home"
     # How often the advisories of each installed and offered version are asked again
     # (seconds of work, no code fetched). 0: never.
     recheck_hours: int = 24
@@ -74,7 +80,10 @@ class Settings(BaseSettings):
     # commas: ntfy://, gotify://, discord://, tgram://, mailto://, pover://, json://...
     # Unset: off. They hold secrets, so only the notify service is given them.
     notify_urls: str = ""
-    notify_score_below: int = 70  # an HA verdict under this is announced (Very Sus, BORK)
+    # An HA app is announced when Barkley finds a sign of a threat (Grrrrr, BORK BORK
+    # BORK), and when its Exposure is this or higher: high (Needs a leash), medium (Needs
+    # training as well) or none (only threats).
+    notify_exposure: Literal["medium", "high", "none"] = "high"
     notify_min_severity: Literal["critical", "high", "medium", "low"] = "high"  # my code
     notify_clean_updates: bool = False  # also announce offered updates that look fine
     notify_failures: bool = True  # a target whose scans start failing

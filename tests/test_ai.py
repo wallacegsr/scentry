@@ -122,9 +122,13 @@ def test_a_scan_is_reviewed(session, settings):
                installed_version="1.0")
     session.add(t)
     session.flush()
-    scan = Scan(target_id=t.id, status="done", ref="1.1", verdict="Kinda Sus", score=74,
+    scan = Scan(target_id=t.id, status="done", ref="1.1", verdict="Needs training", score=74,
                 complete=False, scanner_runs=[{"name": "trivy", "state": "error",
-                                               "detail": "timed out"}])  # fmt: skip
+                                               "detail": "timed out"}],
+                readings={"threat": 0.0, "threat_level": "none", "exposure": 3.5,
+                          "exposure_level": "medium", "threat_reason": "", "complete": True,
+                          "exposure_reasons": ["It loads unpinned code from cdn.example."],
+                          "network": "home", "barkley": "0.15.0"})  # fmt: skip
     session.add(scan)
     session.flush()
     for i in range(ai.MAX_FINDINGS + 3):
@@ -149,7 +153,11 @@ def test_a_scan_is_reviewed(session, settings):
     text = claude.calls[0]["messages"][0]["content"]
     assert "Home Assistant card from github.com/someone/fancy-card" in text
     assert "Installed version: 1.0" in text and "Version scanned: 1.1" in text
-    assert "Kinda Sus, score 74" in text and "Not every scanner finished" in text
+    assert ("Barkley's result: Needs training (no signs of malicious behavior, medium "
+            "exposure). Threat none, Exposure 3.5 (medium)") in text  # fmt: skip
+    assert "Exposure reason: It loads unpinned code from cdn.example." in text
+    assert "Capability score 74 of 100: what the code openly uses" in text
+    assert "Not every scanner finished" in text
     assert "trivy: error, timed out" in text
     assert f"Findings: {ai.MAX_FINDINGS + 4}, the {ai.MAX_FINDINGS} most severe listed" in text
     assert text.index("Sends your tokens away") < text.index("Problem 0")  # severest first

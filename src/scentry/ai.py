@@ -25,7 +25,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from scentry import ai_providers, db, logs
+from scentry import ai_providers, db, logs, readings
 from scentry.ai_providers import AiError, Provider, Retry
 from scentry.config import Settings, get_settings
 from scentry.models import (
@@ -254,7 +254,16 @@ def finding_prompt(session: Session, f: Finding) -> tuple[str, dict]:
 def scan_prompt(session: Session, scan: Scan) -> tuple[str, dict]:
     target = scan.target
     material = _about(target, scan.ref)
-    if scan.verdict:
+    if target.profile == "ha" and readings.valid(scan.readings):
+        rd = scan.readings
+        material.append(f"Barkley's result: {readings.verdict(rd)} ({readings.means(rd)}). "
+                        f"{readings.summary(rd)}; Exposure runs 0 to 10.")  # fmt: skip
+        for what, reason in readings.reasons(rd)[:6]:
+            material.append(f"{what} reason: {clean(reason, 400)}")
+        if scan.score is not None:
+            material.append(f"Capability score {scan.score} of 100: what the code openly "
+                            "uses, not a judgment.")  # fmt: skip
+    elif scan.verdict:
         material.append(f"Result: {clean(scan.verdict, 100)}"
                         + (f", score {scan.score} of 100" if scan.score is not None else ""))
     if not scan.complete:

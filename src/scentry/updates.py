@@ -15,6 +15,16 @@ it like any finished scan.
 
 Plain words for stored reports: the portal shows what Barkley's panel says about each rule
 and app (barkley.plain). Scans stored before it did get them when the runner is idle.
+
+Threat and Exposure readings (Barkley 0.15, scentry/readings.py): worked out from the
+stored report, so they can be had again. The newest scans of current versions get them
+when the runner starts, if they have none or theirs are from another Barkley or for
+another SCENTRY_HA_NETWORK; older scans when the runner is idle.
+
+Reports made with different checks are never compared: a newer Barkley (another
+scan-logic key) or another exposure mode would show its own changes as the update's.
+When the runner starts with a Barkley whose checks differ from those of a version's
+newest scan, that version is scanned again (worker.rescan_for_new_checks).
 """
 
 from __future__ import annotations
@@ -28,7 +38,7 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from scentry import findings
+from scentry import findings, readings
 from scentry.config import Settings
 from scentry.models import Scan, Target, utcnow
 from scentry.scanners import ScannerRun, barkley
@@ -60,11 +70,25 @@ def _same_ref(ref: str | None):
     return Scan.ref.is_(None) if ref is None else Scan.ref == ref
 
 
-def _with_report(session: Session, query) -> Scan | None:
+def _with_report(session: Session, query, like: Scan | None = None) -> Scan | None:
+    """The newest scan in `query` with a report; made with the same checks as `like`'s
+    when it is given."""
     for scan in session.scalars(query.order_by(Scan.id.desc()).limit(20)):
-        if scan.report:
+        if scan.report and (like is None or same_checks(scan, like)):
             return scan
     return None
+
+
+def checks(scan: Scan) -> tuple[str | None, str]:
+    """What a scan's report was made with: Barkley's scan-logic key (None before 0.14.1)
+    and its exposure mode (local, or public when Home Assistant is on the internet)."""
+    report = scan.report if isinstance(scan.report, dict) else {}
+    exposure = "public" if report.get("exposure") == "public" else "local"
+    return scan.logic or barkley.logic_of(report), exposure
+
+
+def same_checks(a: Scan, b: Scan) -> bool:
+    return checks(a) == checks(b)
 
 
 # --- what an update changes ----------------------------------------------------------
@@ -77,19 +101,22 @@ def base_for(session: Session, scan: Scan) -> Scan | None:
     target = scan.target
     q = _done(session, target.id).where(Scan.id != scan.id)
     if target.update_offered and scan.ref == target.available_version:
-        return _with_report(session, q.where(Scan.ref == target.installed_version))
+        return _with_report(session, q.where(Scan.ref == target.installed_version), scan)
     if scan.ref is None:
         return None  # no versions to tell apart
     q = q.where(Scan.id < scan.id, Scan.ref.is_not(None), Scan.ref != scan.ref)
     if target.update_offered:
         q = q.where(Scan.ref != target.available_version)  # newer, not before
-    return _with_report(session, q)
+    return _with_report(session, q, scan)
 
 
 def compare(session: Session, scan: Scan, base: Scan | None, settings: Settings) -> bool:
     """Keep Barkley's comparison of `base` and `scan` on the scan. A comparison that
     fails is logged and changes nothing: it never fails the scan."""
     if base is None or not base.report or not scan.report:
+        return False
+    if not same_checks(base, scan):
+        log.info("scan %s: not compared with scan %s, made with other checks", scan.id, base.id)
         return False
     try:
         with _Work(settings) as work:
@@ -125,29 +152,35 @@ def schedule(scan: Scan, settings: Settings, now: datetime.datetime) -> None:
         scan.advisories_next_at = now + datetime.timedelta(hours=settings.recheck_hours)
 
 
-def candidates(session: Session) -> list[Scan]:
+def current(session: Session) -> list[Scan]:
     """The newest scan of each version that matters: installed and offered for a target
-    found in Home Assistant, the last one scanned for one added by hand. Those Barkley
-    didn't store (or that were rescanned since without its store) aren't re-checked."""
+    found in Home Assistant, the last one scanned for one added by hand. Not of a target
+    with a scan waiting or running: a fresh one is on its way."""
     busy = set(session.scalars(select(Scan.target_id).where(Scan.status.in_(ACTIVE))))
     out = []
     targets = session.scalars(select(Target).where(
         Target.enabled, Target.profile == "ha", Target.hacs_removed_at.is_(None)))  # fmt: skip
     for target in targets:
         if target.id in busy:
-            continue  # a fresh scan is on its way
+            continue
         if target.origin == "hacs":
             refs = {target.installed_version, target.available_version} - {None}
         else:
             latest = session.scalar(_done(session, target.id).order_by(Scan.id.desc()).limit(1))
             refs = {latest.ref} if latest is not None else set()
-        for ref in refs:
+        for ref in sorted(refs):
             newest = session.scalar(
                 _done(session, target.id).where(_same_ref(ref)).order_by(Scan.id.desc()).limit(1)
             )
-            if newest is not None and newest.barkley_id is not None:
+            if newest is not None:
                 out.append(newest)
     return out
+
+
+def candidates(session: Session) -> list[Scan]:
+    """The scans whose advisories are asked again: current ones Barkley stored. (Those
+    rescanned since without its store aren't re-checked.)"""
+    return [s for s in current(session) if s.barkley_id is not None]
 
 
 def due(session: Session, settings: Settings, now: datetime.datetime) -> Scan | None:
@@ -172,6 +205,8 @@ def recheck(session: Session, base: Scan, settings: Settings,
         res = barkley.recheck(settings.barkley_store, base.barkley_id, work,
                               settings.scanner_timeout)  # fmt: skip
         words = barkley.plain(res.report, work, settings.scanner_timeout) if res.report else None
+        rd = (barkley.readings(res.report, work, settings.scanner_timeout, settings.ha_network)
+              if res.report else None)  # fmt: skip
     if res.state == "error":
         log.warning("scan %s: advisories couldn't be asked again: %s", base.id, res.detail)
         base.advisories_error, base.advisories_next_at = res.detail, now + RETRY
@@ -190,14 +225,18 @@ def recheck(session: Session, base: Scan, settings: Settings,
     new = Scan(
         target_id=base.target_id, kind="recheck", recheck_of=base.id, status="done",
         ref=base.ref, commit_sha=base.commit_sha, queued_at=now, started_at=now,
-        finished_at=now, complete=base.complete and bool(report.get("complete")),
-        score=report.get("score"), verdict=(report.get("verdict") or {}).get("label"),
+        finished_at=now,
+        complete=base.complete and bool(report.get("complete")) and readings.valid(rd),
+        score=report.get("score"), verdict=readings.verdict(rd),
+        logic=barkley.logic_of(report) or base.logic,
         report=report, barkley_id=res.barkley_id, scanner_runs=[run.summary()],
         advisories_checked_at=now,
         advisories_next_at=now + every if res.barkley_id is not None else None,
     )  # fmt: skip
     if words is not None:  # else asked again later (plain_due): None here would be JSON null
         new.plain = words
+    if rd is not None:  # likewise (readings_due)
+        new.readings = rd
     session.add(new)
     session.flush()
     # The target's findings stand for its newest scan: a re-check of an older one (the
@@ -209,7 +248,8 @@ def recheck(session: Session, base: Scan, settings: Settings,
     compare(session, new, base, settings)
     session.commit()
     log.info("scan %s: advisories changed, now scan %s (%s -> %s)", base.id, new.id,
-             base.score, new.score)  # fmt: skip
+             readings.summary(base.readings) or base.verdict,
+             readings.summary(new.readings) or new.verdict)  # fmt: skip
     return new
 
 
@@ -256,5 +296,85 @@ def plain_due(session: Session, settings: Settings) -> bool:
     scan.plain = words or {"error": "Barkley couldn't be asked"}
     if "error" in scan.plain:
         log.warning("scan %s: no plain words from Barkley: %s", scan.id, scan.plain["error"])
+    session.commit()
+    return True
+
+
+# --- Threat and Exposure readings for stored reports -----------------------------------
+
+
+def _version() -> str:
+    return (barkley.about() or {}).get("barkley") or ""
+
+
+def _network(scan: Scan, settings: Settings) -> str:
+    """The network a scan's readings should be for: internet when its report was made
+    with public exposure, else SCENTRY_HA_NETWORK (home for internet: those reports are
+    made again, see rescan_for_new_checks)."""
+    if checks(scan)[1] == "public":
+        return "internet"
+    return settings.ha_network if settings.ha_network in ("home", "shared") else "home"
+
+
+def _stale(scan: Scan, settings: Settings, version: str) -> bool:
+    rd = scan.readings
+    if not isinstance(rd, dict):
+        return True
+    if version and rd.get("barkley") != version:  # worked out by another Barkley
+        return True
+    return readings.valid(rd) and rd.get("network") != _network(scan, settings)
+
+
+def _fill(scan: Scan, settings: Settings, version: str) -> None:
+    """Work out one stored report's readings (not committed). Asked once per Barkley: a
+    failure is kept, and asked again only by a new one."""
+    rd = None
+    if scan.report:
+        with _Work(settings) as work:
+            rd = barkley.readings(scan.report, work, settings.scanner_timeout,
+                                  _network(scan, settings))  # fmt: skip
+    rd = rd or {"error": "Barkley couldn't be asked"}
+    if not rd.get("barkley"):
+        rd["barkley"] = version
+    scan.readings = rd
+    if readings.valid(rd):
+        scan.verdict = readings.verdict(rd)
+        log.info("scan %s: %s", scan.id, readings.summary(rd))
+    else:
+        log.warning("scan %s: no readings from Barkley: %s", scan.id, rd.get("error"))
+
+
+def refresh_current_readings(session: Session, settings: Settings) -> int:
+    """Readings for current versions' newest scans that have none, that another Barkley
+    worked out, or that are for another network than SCENTRY_HA_NETWORK. Run when the
+    runner starts (only a new image or another setting makes readings stale), before
+    any rescan finishes: a rescan is judged against them."""
+    if barkley.barkley_python() is None:
+        return 0
+    version = _version()
+    n = 0
+    for scan in current(session):
+        if scan.report and _stale(scan, settings, version):
+            _fill(scan, settings, version)
+            session.commit()
+            n += 1
+    return n
+
+
+def readings_due(session: Session, settings: Settings) -> bool:
+    """Work out Barkley's readings for one stored report that has none (scans from before
+    Barkley 0.15), newest first. Read from the stored report alone: nothing is fetched.
+    True when one was asked."""
+    if barkley.barkley_python() is None:
+        return False
+    ha = select(Target.id).where(Target.profile == "ha")
+    scan = session.scalar(
+        select(Scan).where(Scan.status == "done", Scan.report.is_not(None),
+                           Scan.readings.is_(None), Scan.target_id.in_(ha))
+        .order_by(Scan.id.desc()).limit(1)
+    )  # fmt: skip
+    if scan is None:
+        return False
+    _fill(scan, settings, _version())
     session.commit()
     return True

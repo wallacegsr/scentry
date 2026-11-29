@@ -399,6 +399,8 @@ a.download > span { display: grid; gap: 2px; }
 textarea.markdown { display: block; width: 100%; min-height: 22rem; resize: vertical; margin-bottom: 10px;
   font-family: ui-monospace, "Cascadia Code", Consolas, Menlo, monospace; font-size: 0.82rem; line-height: 1.45; }
 ul.unfinished { margin: 6px 0 0; padding-left: 18px; overflow-wrap: anywhere; }
+ul.reasons { margin: 8px 0; padding-left: 18px; overflow-wrap: anywhere; }
+ul.reasons li { margin: 4px 0; }
 
 /* The Log page */
 .nowrap { white-space: nowrap; }
