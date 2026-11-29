@@ -99,6 +99,9 @@ class Scan(Base):
     status: Mapped[str] = mapped_column(String(20), default="queued", index=True)
     ref: Mapped[str | None] = mapped_column(String(200), default=None)
     commit_sha: Mapped[str | None] = mapped_column(String(64), default=None)
+    # Profile "owned": why only the latest commit was fetched (a repository too big to
+    # clone whole), so secrets in older commits weren't looked for. None: all of it.
+    shallow: Mapped[str | None] = mapped_column(String(300), default=None)
     queued_at: Mapped[datetime.datetime] = mapped_column(default=utcnow)
     started_at: Mapped[datetime.datetime | None] = mapped_column(default=None)
     finished_at: Mapped[datetime.datetime | None] = mapped_column(default=None)

@@ -3,15 +3,25 @@
 from __future__ import annotations
 
 import base64
+import http.client
+import json
+import os
 import re
 import shutil
+import stat
+import subprocess
+import urllib.request
 from pathlib import Path
+from typing import NamedTuple
 from urllib.parse import urlsplit
 
 from scentry import proc
 from scentry.config import Settings
 
 _HTTPS = re.compile(r"^https://[A-Za-z0-9.-]+(:\d+)?/[A-Za-z0-9._~/-]+$")
+_GITHUB = re.compile(
+    r"^https://github\.com/([A-Za-z0-9][A-Za-z0-9-]*)/([A-Za-z0-9._-]+?)(?:\.git)?/?$"
+)
 _REF = re.compile(r"^[A-Za-z0-9._/+-]{1,200}$")
 _HA_REPO = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$")
 
@@ -83,35 +93,119 @@ def auth_env(url: str, tokens: dict[str, str]) -> dict[str, str]:
     }
 
 
-def acquire(source: str, ref: str | None, dest: Path, settings: Settings) -> str | None:
-    """Clone (or copy) `source` into `dest`; returns the commit sha if there is one."""
+class Fetched(NamedTuple):
+    sha: str | None  # the commit, when there is one
+    # Why only the latest commit was fetched, when it was: "the repository is 533 MB on
+    # GitHub with its history, more than 200 MB". None: the whole history, or a folder.
+    shallow: str | None = None
+
+
+class _TooBig(Exception):
+    """A clone that ran out of time or of work space: worth trying again with less."""
+
+
+def acquire(source: str, ref: str | None, dest: Path, settings: Settings) -> Fetched:
+    """Clone (or copy) `source` into `dest`. A repository too big to clone whole (bigger
+    than full_clone_max_mb on GitHub, or whose clone runs out of time or of work space)
+    is fetched as its latest commit only, and without .git: see _clone_latest."""
     validate_source(source, settings)
     validate_ref(ref)
     if is_local(source):
         if not Path(source).is_dir():
             raise AcquireError("That local path isn't a folder.")
         shutil.copytree(source, dest, symlinks=True)
-    else:
-        cmd = [
-            "git", "-c", "core.symlinks=false", "-c", "core.fsmonitor=false",
-            "clone", "--quiet", "--no-recurse-submodules",
-        ]  # fmt: skip
-        if ref:
-            cmd += ["--branch", ref]
-        cmd += ["--", source, str(dest)]
-        env = {"GIT_TERMINAL_PROMPT": "0", "GIT_LFS_SKIP_SMUDGE": "1"}
-        env.update(auth_env(source, settings.git_tokens))
-        try:
-            res = proc.run(cmd, timeout=settings.clone_timeout, env=env)
-        except Exception as exc:  # timeout, git missing
-            raise AcquireError(f"Clone failed: {type(exc).__name__}") from exc
-        if res.returncode != 0:
-            raise AcquireError(f"Clone failed: {res.stderr.strip()[-400:]}")
-    if (dest / ".git").exists():
-        head = proc.run(["git", "-C", str(dest), "rev-parse", "HEAD"], timeout=30)
-        if head.returncode == 0:
-            return head.stdout.strip()
-    return None
+        return Fetched(_head(dest))
+    limit = settings.full_clone_max_mb
+    size = github_size_mb(source, settings)
+    if size is not None and size > limit:
+        return _clone_latest(source, ref, dest, settings,
+                             f"the repository is {size} MB on GitHub with its history, "
+                             f"more than {limit} MB")  # fmt: skip
+    try:
+        _clone(source, ref, dest, settings, latest_only=False)
+    except _TooBig as exc:
+        if dest.exists():
+            remove_tree(dest)
+        return _clone_latest(source, ref, dest, settings, f"its full history {exc}")
+    return Fetched(_head(dest))
+
+
+def _clone_latest(source: str, ref: str | None, dest: Path, settings: Settings,
+                  why: str) -> Fetched:  # fmt: skip
+    try:
+        _clone(source, ref, dest, settings, latest_only=True)
+    except _TooBig as exc:
+        raise AcquireError(f"Clone failed: even its latest commit alone {exc}.") from exc
+    sha = _head(dest)
+    # That one commit is the files over again (twice the space), and Gitleaks would name
+    # each secret by it: as it changes with each new commit, every secret would be a new
+    # finding each time. Without .git, Gitleaks reads the files instead.
+    remove_tree(dest / ".git")
+    return Fetched(sha, why)
+
+
+def _clone(source: str, ref: str | None, dest: Path, settings: Settings, *,
+           latest_only: bool) -> None:  # fmt: skip
+    cmd = [
+        "git", "-c", "core.symlinks=false", "-c", "core.fsmonitor=false",
+        "clone", "--quiet", "--no-recurse-submodules",
+    ]  # fmt: skip
+    if latest_only:
+        cmd += ["--depth", "1"]
+    if ref:
+        cmd += ["--branch", ref]
+    cmd += ["--", source, str(dest)]
+    env = {"GIT_TERMINAL_PROMPT": "0", "GIT_LFS_SKIP_SMUDGE": "1"}
+    env.update(auth_env(source, settings.git_tokens))
+    try:
+        res = proc.run(cmd, timeout=settings.clone_timeout, env=env)
+    except subprocess.TimeoutExpired as exc:
+        raise _TooBig(f"took longer than {settings.clone_timeout} seconds to download") from exc
+    except OSError as exc:
+        raise AcquireError(f"Clone failed: git couldn't be run ({type(exc).__name__})") from exc
+    if res.returncode != 0:
+        err = res.stderr.strip()
+        if "no space left on device" in err.lower():
+            raise _TooBig("didn't fit in the runner's work space (SCENTRY_WORK_SIZE)")
+        raise AcquireError(f"Clone failed: {err[-400:]}")
+
+
+def _head(tree: Path) -> str | None:
+    if not (tree / ".git").exists():
+        return None
+    head = proc.run(["git", "-C", str(tree), "rev-parse", "HEAD"], timeout=30)
+    return head.stdout.strip() if head.returncode == 0 else None
+
+
+def github_size_mb(source: str, settings: Settings) -> int | None:
+    """A GitHub repository's size in MB, as GitHub's API gives it (its history, packed):
+    one small request. None when it isn't on GitHub or GitHub doesn't say (a private
+    repository, the API's hourly limit, no answer)."""
+    m = _GITHUB.match(source)
+    if not m:
+        return None
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": "scentry"}
+    if settings.public_github_token:  # meant for this API; a clone token isn't sent here
+        headers["Authorization"] = f"Bearer {settings.public_github_token}"
+    req = urllib.request.Request(f"https://api.github.com/repos/{m[1]}/{m[2]}",
+                                 headers=headers)  # fmt: skip
+    try:
+        with urllib.request.urlopen(req, timeout=20) as res:  # noqa: S310 - https, fixed host
+            size = json.loads(res.read(1_000_000)).get("size")
+    except (OSError, ValueError, AttributeError, http.client.HTTPException):
+        return None
+    if isinstance(size, bool) or not isinstance(size, int) or size < 0:
+        return None
+    return size // 1024  # it counts in KB
+
+
+def _force_remove(func, path, _exc) -> None:
+    os.chmod(path, stat.S_IWRITE)  # git marks pack files read-only (Windows won't delete)
+    func(path)
+
+
+def remove_tree(path: Path) -> None:
+    shutil.rmtree(path, onexc=_force_remove)
 
 
 def remote_head(source: str, ref: str | None, settings: Settings) -> str:

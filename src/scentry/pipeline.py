@@ -3,9 +3,6 @@
 from __future__ import annotations
 
 import logging
-import os
-import shutil
-import stat
 import tempfile
 from pathlib import Path
 
@@ -20,11 +17,6 @@ from scentry.scanners import ScanContext, Scanner, ScannerRun, execute, scanners
 from scentry.scanners.barkley import logic_of
 
 log = logging.getLogger(__name__)
-
-
-def _force_remove(func, path, _exc):
-    os.chmod(path, stat.S_IWRITE)  # git marks pack files read-only
-    func(path)
 
 
 def run_scan(
@@ -43,7 +35,11 @@ def run_scan(
         with proc.temp_dir(temp):
             if target.profile == "owned":
                 ctx.tree = work / "tree"
-                scan.commit_sha = acquire.acquire(target.source, ctx.ref, ctx.tree, settings)
+                got = acquire.acquire(target.source, ctx.ref, ctx.tree, settings)
+                scan.commit_sha, scan.shallow = got.sha, got.shallow
+                ctx.shallow = got.shallow
+                if got.shallow:
+                    log.info("scan %s: the latest commit only: %s", scan_id, got.shallow)
                 acquire.sanitize(ctx.tree, settings)
             for scanner in scanners if scanners is not None else scanners_for(target.profile):
                 log.info("scan %s: %s", scan_id, scanner.name)
@@ -82,7 +78,7 @@ def run_scan(
         session.rollback()
         scan.status, scan.error = "failed", f"{type(exc).__name__}: {exc}"[:1000]
     finally:
-        shutil.rmtree(work, onerror=_force_remove)
+        acquire.remove_tree(work)
         if scan.status != "queued":
             scan.finished_at = utcnow()
         try:

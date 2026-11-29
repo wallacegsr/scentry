@@ -321,6 +321,19 @@ def _owned_with_findings():
         return t.id
 
 
+def test_a_scan_says_it_fetched_the_latest_commit_only(client):
+    big = {"profile": "owned", "source": "https://github.com/someone/big-app"}
+    client.post("/targets", auth=AUTH, data=big)
+    with db.SessionLocal() as s:
+        scan = s.get(Scan, 1)
+        scan.status, scan.complete, scan.score, scan.verdict = "done", True, 100, "A"
+        scan.shallow = "the repository is 533 MB on GitHub with its history, more than 200 MB"
+        s.commit()
+    page = client.get("/scans/1", auth=AUTH).text
+    assert "Only the latest commit was fetched: the repository is 533 MB on GitHub" in page
+    assert "not in older commits" in page
+
+
 def test_live_refresh_only_while_scanning(client):
     from scentry.models import utcnow
 

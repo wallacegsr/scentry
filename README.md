@@ -22,7 +22,7 @@ general scanners and the Home Assistant checks.
 | Scanner | Looks for | Runs on |
 |---|---|---|
 | [Semgrep](https://semgrep.dev) | Insecure code patterns, most languages | Repositories |
-| [Gitleaks](https://github.com/gitleaks/gitleaks) | Secrets, through the whole git history (values redacted) | Repositories |
+| [Gitleaks](https://github.com/gitleaks/gitleaks) | Secrets, through the whole git history (values redacted; the latest commit only for a repository too big to clone whole) | Repositories |
 | [OSV-Scanner](https://github.com/google/osv-scanner) | Known-vulnerable dependencies | Repositories |
 | [Trivy](https://trivy.dev) | Dockerfile, compose, Kubernetes, Terraform misconfiguration | Repositories |
 | [zizmor](https://github.com/zizmorcore/zizmor) | GitHub Actions workflow weaknesses | Repositories with workflows |
@@ -68,6 +68,13 @@ same token as a clone: one small request, nothing downloaded. A commit that hasn
 scanned is queued. It polls rather than waiting for webhooks, so the portal needn't be
 reachable from the internet. Each target's page can switch this off; local paths aren't
 watched.
+
+A repository too big to clone whole is fetched as its latest commit only: one bigger than
+200 MB on GitHub (with its history, as GitHub's API gives it), or one whose full clone
+takes longer than five minutes or doesn't fit in the runner's work space
+(`SCENTRY_WORK_SIZE`). Every scanner still reads all of its files, but Gitleaks doesn't
+look for secrets in older commits; the scan's page says so, and why. A repository whose
+latest commit alone takes longer, or doesn't fit, fails with that reason.
 
 ### The portal
 

@@ -28,10 +28,17 @@ class Semgrep(SarifScanner):
 
 
 class Gitleaks(SarifScanner):
-    """Secrets, through the whole git history when there is one. Values are redacted."""
+    """Secrets, through the whole git history when there is one. Values are redacted. A
+    repository fetched as its latest commit only comes without .git: its files then."""
 
     name = executable = "gitleaks"
     severity_floor = "high"
+
+    def run(self, ctx: ScanContext) -> ScannerRun:
+        run = super().run(ctx)
+        if ctx.shallow and run.state == "ok":
+            run.detail = "the latest commit's files only: older commits weren't fetched"
+        return run
 
     def command(self, ctx: ScanContext, out: Path) -> list[str]:
         mode = "git" if ctx.tree and (ctx.tree / ".git").exists() else "dir"

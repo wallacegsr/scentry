@@ -38,6 +38,11 @@ class Settings(BaseSettings):
     public_github_token: str = ""
     allow_local_paths: bool = False
     clone_timeout: int = 300
+    # A repository bigger than this on GitHub (its history, packed) is fetched as its
+    # latest commit only, as is one whose full clone takes longer than clone_timeout or
+    # doesn't fit in the work space: Gitleaks then looks at that commit's files, not at
+    # older commits.
+    full_clone_max_mb: int = 200
 
     # --- scanning ----------------------------------------------------------------
     work_dir: str = Field(default_factory=tempfile.gettempdir)

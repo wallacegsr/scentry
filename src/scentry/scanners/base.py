@@ -62,6 +62,7 @@ class ScanContext:
     ref: str | None
     out_dir: Path
     tree: Path | None = None  # None when the scanner fetches the code itself
+    shallow: str | None = None  # why only the latest commit was fetched, when it was
 
 
 class Scanner:

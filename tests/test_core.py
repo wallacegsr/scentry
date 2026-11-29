@@ -260,6 +260,28 @@ def test_failed_clone_is_reported(session, settings):
     assert scan.status == "failed" and scan.error
 
 
+def test_a_scan_keeps_why_it_fetched_the_latest_commit_only(session, settings, monkeypatch):
+    why = "the repository is 533 MB on GitHub with its history, more than 200 MB"
+
+    def fetch(source, ref, dest, s):
+        dest.mkdir()
+        return acquire.Fetched("b" * 40, why)
+
+    seen = []
+
+    class Look(Fake):
+        def run(self, ctx):
+            seen.append(ctx.shallow)
+            return super().run(ctx)
+
+    monkeypatch.setattr(pipeline.acquire, "acquire", fetch)
+    target = Target(name="big", profile="owned", source="https://github.com/someone/big-app")
+    session.add(target)
+    session.commit()
+    scan = _scan(session, target, settings, [Look([])])
+    assert (scan.status, scan.commit_sha, scan.shallow, seen) == ("done", "b" * 40, why, [why])
+
+
 def test_grade_caps():
     assert findings.grade([], True) == (100, "A")
     assert findings.grade([], False) == (89, "B")

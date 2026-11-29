@@ -92,6 +92,7 @@ def scan_dict(s: Scan, *, report: bool = True) -> dict[str, Any]:
         "status": s.status,
         "ref": s.ref,
         "commit_sha": s.commit_sha,
+        "shallow": s.shallow,  # why only the latest commit was fetched (repositories)
         "queued_at": _iso(s.queued_at),
         "started_at": _iso(s.started_at),
         "finished_at": _iso(s.finished_at),

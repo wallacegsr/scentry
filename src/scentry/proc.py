@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+import signal
 import subprocess
 import sys
 from collections.abc import Iterator
@@ -71,17 +72,35 @@ def run(
     timeout: int,
     env: dict[str, str] | None = None,
 ) -> Result:
-    """Raises subprocess.TimeoutExpired (the child is killed) or OSError."""
-    done = subprocess.run(
+    """Raises subprocess.TimeoutExpired or OSError. On a timeout the child is killed with
+    every process it started: git's download helpers, or a scanner's engine, would go on
+    working (and filling /work) after the child alone was killed."""
+    with subprocess.Popen(
         cmd,
         cwd=cwd,
         env=clean_env(env),
-        capture_output=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
         encoding="utf-8",
         errors="replace",
-        timeout=timeout,
-        stdin=subprocess.DEVNULL,
-        check=False,
-    )
-    return Result(done.returncode, done.stdout, done.stderr)
+        start_new_session=True,  # its own process group, to kill as one (POSIX)
+    ) as child:
+        try:
+            stdout, stderr = child.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _kill_group(child)
+            child.wait()
+            raise
+        except BaseException:
+            _kill_group(child)
+            raise
+    return Result(child.returncode, stdout, stderr)
+
+
+def _kill_group(child: subprocess.Popen) -> None:
+    try:
+        os.killpg(child.pid, signal.SIGKILL)  # the group start_new_session made: its pid
+    except (AttributeError, OSError):  # Windows has no process groups to kill; or gone
+        child.kill()

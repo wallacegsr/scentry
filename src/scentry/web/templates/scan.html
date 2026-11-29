@@ -27,6 +27,8 @@
   again about the packages that scan resolved. The code wasn't fetched again.</p>
 {% endif %}
 {% if scan.error %}<p class="alert error">{{ scan.error }}</p>{% endif %}
+{% if scan.shallow %}<p class="alert small">Only the latest commit was fetched: {{ scan.shallow }}. Gitleaks looked for
+  secrets in its files, not in older commits.</p>{% endif %}
 {% if scan.status == "done" and not scan.complete %}
 {# What didn't finish, and why: a scanner that failed, or a check inside one (Barkley's). #}
 <div class="alert warn small"><div>Incomplete: what didn't finish is below, and the result may be missing what it would have found.
