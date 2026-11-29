@@ -502,17 +502,20 @@ def test_cards_or_a_table_and_the_choice_is_kept(client):
     assert 'class="app-cards"' not in client.get("/ha", auth=AUTH).text
 
     # A target's findings: chosen apart from the list of targets.
-    r = client.get(f"/targets/{tid}?view=cards", auth=AUTH)
+    r = client.get(f"/targets/{tid}?tab=findings&view=cards", auth=AUTH)
     assert "scentry_findings_view=cards" in r.headers["set-cookie"]
     assert 'class="finding-cards"' in r.text
     assert "Sends private Home Assistant data out of your home" in r.text
-    assert 'class="finding-cards"' in client.get(f"/targets/{tid}", auth=AUTH).text
+    assert 'class="finding-cards"' in client.get(f"/targets/{tid}?tab=findings", auth=AUTH).text
     assert 'class="app-cards"' not in client.get("/ha", auth=AUTH).text
 
 
 def test_where_its_data_can_go_on_the_target_and_scan_pages(client):
     tid, sid = seed_app(app_report(EVIL), PLAIN)
-    for url in (f"/targets/{tid}", f"/scans/{sid}"):
+    # On the target's page, a tab of its own (The app); not the Overview's.
+    overview = client.get(f"/targets/{tid}", auth=AUTH).text
+    assert 'href="?tab=app"' in overview and "Where your data can go" not in overview
+    for url in (f"/targets/{tid}?tab=app", f"/scans/{sid}"):
         page = client.get(url, auth=AUTH).text
         assert "Where your data can go" in page
         assert '<svg class="flow flow-w"' in page and '<svg class="flow flow-n"' in page
@@ -522,8 +525,9 @@ def test_where_its_data_can_go_on_the_target_and_scan_pages(client):
         assert "<li>Makes web requests</li>" in page
         assert "The developer's security habits" in page and "A+ security habits" in page
     bare, _ = seed_app({"schema_version": 1, "findings": []}, name="Old Report")
-    page = client.get(f"/targets/{bare}", auth=AUTH).text
+    page = client.get(f"/targets/{bare}?tab=app", auth=AUTH).text  # no such tab: Overview
     assert "Where your data can go" not in page and "security habits" not in page
+    assert 'href="?tab=app"' not in page and 'id="recent"' in page
 
 
 def test_stars_and_downloads_under_the_heading(client):

@@ -1,18 +1,21 @@
 {% extends "base.html" %}
-{% from "_macros.html" import icon, ai_note, choice, grade, result, sev, since, when, th, search, modal_head, export_button, export_dialog, look_switch, sort_by %}
+{% from "_macros.html" import icon, ai_note, choice, result, sev, since, when, th, search, modal_head, export_button, export_dialog, look_switch, sort_by %}
 {% from "_app.html" import sections, popularity %}
 {% block title %}{{ target.name }} · Scentry{% endblock %}
 {% block main %}
+{% set ha = target.profile == "ha" %}
+{% set watchable = target.profile == "owned" and target.source.startswith("https://") %}
 <nav class="crumbs">{% for url, label in trail %}<a href="{{ url }}">{{ label }}</a><span class="sep">›</span>{% endfor %}<span>{{ target.name }}</span></nav>
 
-<div class="page-head">
-  <div>
+<header class="target-head">
+  <div class="target-id">
     <h1>{{ target.name }}</h1>
-    <div class="meta">
+    <div class="meta dots">
       <span class="mono">{{ target.source }}{% if target.ref %} @ {{ target.ref }}{% endif %}</span>
       <span>{% if target.profile == "owned" %}{{ "My code" if target.mine else "Someone else's repository" }}{% else %}Home Assistant {{ target.hacs_kind or "integration" }}{% endif %}</span>
       {% if target.origin == "hacs" %}<span>{% if target.hacs_removed_at %}uninstalled; no longer rescanned on a schedule{% else %}installed {{ target.installed_version }}{% endif %}</span>{% endif %}
       {% if target.interval_hours and not target.hacs_removed_at %}<span>rescanned {{ target.interval_hours|every }}</span>{% endif %}
+      {% if target.notify_muted %}<span><a href="?tab=settings#notify">notifications muted</a></span>{% endif %}
     </div>
     {% if app and app.popularity %}{{ popularity(app.popularity) }}{% endif %}
   </div>
@@ -21,36 +24,35 @@
       <span class="score">{{ g.detail }}{% if not graded.complete %} · incomplete{% endif %}</span>
     {% else %}<span class="grade big g-none">–</span><span class="score">not graded yet</span>{% endif %}
   </div>
+</header>
+
+{#- One part of the page at a time (?tab=), so nothing is buried under another's rows.
+    The bar stays in view while a long list scrolls (on a wide screen). -#}
+{% set names = {"overview": "Overview", "findings": "Findings", "scans": "Scans", "app": "The app", "settings": "Settings"} %}
+{% set badges = {"findings": counts.get("open", 0), "scans": target.scans|length} %}
+<div class="pane-bar">
+  <nav class="subtabs" aria-label="{{ target.name }}">
+    {%- for p in panes %}
+    <a href="{{ '/targets/' ~ target.id if p == 'overview' else '?tab=' ~ p }}"{% if p == pane %} class="on" aria-current="page"{% endif %}>{{ names[p] }}{% if p in badges %} <span class="badge">{{ badges[p] }}</span>{% endif %}</a>
+    {%- endfor %}
+  </nav>
+  <div class="actions">
+    {{ export_button() }}
+    <form method="post" action="/targets/{{ target.id }}/scan"><input type="hidden" name="back" value="{{ pane }}">
+      <button>{{ icon("scan", 16) }} Scan now</button></form>
+  </div>
 </div>
 
-{% set own = target.notify_exposure or target.notify_min_severity
-             or target.notify_clean_updates is not none or target.notify_failures is not none %}
-<div class="actions spaced">
-  <form method="post" action="/targets/{{ target.id }}/scan"><button>{{ icon("scan", 16) }} Scan now</button></form>
-  <button type="button" class="ghost" popovertarget="notify">{{ icon("bell", 16) }} Notifications{% if target.notify_muted %}: muted{% elif own %}: its own settings{% endif %}</button>
-  {% if not target.hacs_removed_at %}
-  <button type="button" class="ghost" popovertarget="schedule">{{ icon("clock", 16) }} Rescans: {{ target.interval_hours|every }}</button>
-  {% endif %}
-  {% if target.profile == "owned" and target.source.startswith("https://") %}
-  <form method="post" action="/targets/{{ target.id }}/watch">
-    <input type="hidden" name="on" value="{{ 'off' if target.watch_commits else 'on' }}">
-    <button class="ghost">{{ icon("eye", 16) }} {{ "Stop scanning new commits" if target.watch_commits else "Scan new commits" }}</button>
-  </form>
-  {% endif %}
-  {% if target.profile == "owned" %}
-  <form method="post" action="/targets/{{ target.id }}/mine">
-    <input type="hidden" name="on" value="{{ 'off' if target.mine else 'on' }}">
-    <button class="ghost" title="{{ 'Not your code: list it under Repositories › Others' if target.mine else 'Your code: list it under Repositories › Mine' }}">{{ icon("code", 16) }} {{ "Move to Others" if target.mine else "Move to Mine" }}</button>
-  </form>
-  {% endif %}
-  {{ export_button() }}
-  <button type="button" class="danger ghost" popovertarget="remove">{{ icon("trash", 16) }} Remove</button>
-</div>
+{% if pane == "overview" %}
+{% if watchable and target.watch_commits and target.head_error %}
+<p class="alert error small">{{ icon("alert", 16) }}<span>Checking {{ target.ref or "the default branch" }} for new commits failed: {{ target.head_error }}
+  <a href="?tab=settings#commits">Settings</a></span></p>
+{% endif %}
 
 <div class="tiles">
-  <div class="tile"><div class="k">Open</div><div class="v">{{ counts.get("open", 0) }}</div></div>
-  <div class="tile"><div class="k">Suppressed</div><div class="v">{{ counts.get("suppressed", 0) }}</div></div>
-  <div class="tile"><div class="k">Fixed</div><div class="v">{{ counts.get("fixed", 0) }}</div></div>
+  {% for s in ("open", "suppressed", "fixed") %}
+  <a class="tile" href="?tab=findings{% if s != 'open' %}&amp;status={{ s }}{% endif %}"><div class="k">{{ s|capitalize }}</div><div class="v">{{ counts.get(s, 0) }}</div></a>
+  {% endfor %}
   <div class="tile"><div class="k">Last scan</div><div class="v small">{% set last = target.scans[0] if target.scans else none %}
     {%- if last %}{{ result(last, progress.get(last.id)) }}<div class="muted small"><a href="/scans/{{ last.id }}">scan {{ last.id }}</a>
       {%- if last.finished_at %} · {{ since(last.finished_at, now) }}{% endif %}</div>{% else %}<span class="muted">never</span>{% endif %}</div></div>
@@ -59,27 +61,7 @@
   {% endif %}
 </div>
 
-{% if target.profile == "owned" and target.source.startswith("https://") %}
-<p class="foot-note">{% if target.watch_commits %}
-  Each new commit on {{ target.ref or "the default branch" }} is scanned: checked
-  {{ target.head_checked_at|ago if target.head_checked_at else "not yet" }}
-  {%- if target.head_sha %}, at <span class="mono">{{ target.head_sha[:10] }}</span>{% endif %}.
-  {% if target.head_error %}<span class="error-text">{{ target.head_error }}</span>{% endif %}
-{% else %}New commits aren't scanned; only {% if target.interval_hours %}{{ target.interval_hours|every }} and {% endif %}when you ask.{% endif %}</p>
-{% endif %}
-
-{% set reviewing = reviewed and (ai_on or review) %}
-<nav class="jump" aria-label="On this page">
-  {% if graded and target.profile == "ha" %}<a href="#readings">Threat and Exposure</a>{% endif %}
-  {% if why is not none and latest %}<a href="#grade">Grade</a>{% endif %}
-  {% if reviewing %}<a href="#review">{{ icon("spark", 14) }} Review{% if review and review.status == "done" %} <span class="muted">ready</span>{% endif %}</a>{% endif %}
-  <a href="#findings">Findings <span class="muted">{{ counts.get("open", 0) }} open</span></a>
-  {% if rules %}<a href="#rules">Suppressed rules</a>{% endif %}
-  {% if app %}<a href="#data-flow">The app</a>{% endif %}
-  <a href="#scans">Scans</a>
-</nav>
-
-{% if graded and target.profile == "ha" %}{% set g = graded|shown %}
+{% if graded and ha %}{% set g = graded|shown %}
 <section class="card" id="readings">
   <div class="card-head"><h2>Threat and Exposure</h2></div>
   <div class="card-body">
@@ -92,11 +74,23 @@
 </section>
 {% endif %}
 
+{% if reviewed and (ai_on or review) %}
+<section class="card" id="review">
+  <div class="card-head"><h2>{{ icon("spark", 16) }} Review</h2>
+    <span class="muted small">of <a href="/scans/{{ reviewed.id }}">scan {{ reviewed.id }}</a>{% if reviewed.ref %}, {{ reviewed.ref }}{% endif %}{% if reviewed.finished_at %}, {{ since(reviewed.finished_at, now) }}{% endif %}</span></div>
+  <div class="card-body">
+    {{ ai_note(review, "/scans/" ~ reviewed.id ~ "/review?back=target", ai_on, ai_limit, "Review with " ~ ai_name, ai_name) }}
+    {% if ai_on and not review %}<p class="muted small">{{ ai_name }} reads what the scanners recorded about this scan (findings,
+      messages and the short code excerpts kept with them) and says what matters most. Nothing is sent until you ask.</p>{% endif %}
+  </div>
+</section>
+{% endif %}
+
 {% if why is not none and latest %}
 <section class="card" id="grade">
   <div class="card-head">
     <h2>Grade {{ latest.verdict }} <span class="muted">{{ latest.score }}</span></h2>
-    {% if why %}{{ search(why_table, "Search problems", "problem") }}{% endif %}
+    {% if why|length > problems_shown %}{{ search(why_table, "Search problems", "problem") }}{% endif %}
   </div>
   {% if why %}
   <div class="card-body"><p class="muted small">Each problem counts once, however many places it is found in; two scanners
@@ -112,10 +106,10 @@
       {{ th(why_table, "points", "Points", "num") }}
     </tr></thead>
     <tbody>
-    {% for i in why_table.rows %}
+    {% for i in problems %}
       <tr>
         <td>{{ sev(i.severity) }}</td>
-        <td><a href="?q={{ i.rule_id|urlencode }}#findings">{{ i.title }}</a><div class="sub">{{ i.scanner }}: {{ i.rule_id }}
+        <td><a href="?tab=findings&amp;q={{ i.rule_id|urlencode }}">{{ i.title }}</a><div class="sub">{{ i.scanner }}: {{ i.rule_id }}
           {%- for a in i.also %} · also {{ a }}{% endfor %}</div></td>
         <td class="num">{{ i.count }}</td>
         <td class="num">−{{ i.deduction }}</td>
@@ -126,32 +120,47 @@
     </tbody>
   </table>
   </div>
+  {% if problems|length < why_table.rows|length %}
+  <div class="card-foot small"><a href="{{ all_problems }}">Show all {{ why_table.rows|length }} problems</a>
+    <span class="muted">· the {{ problems|length }} costing most are shown</span></div>
+  {% endif %}
   {% else %}
   <div class="card-body"><p class="muted small">No open findings{% if not latest.complete %}; capped at 89 because a scanner didn't finish{% endif %}.</p></div>
   {% endif %}
 </section>
 {% endif %}
 
-{% if reviewing %}
-<section class="card" id="review">
-  <div class="card-head"><h2>{{ icon("spark", 16) }} Review</h2>
-    <span class="muted small">of <a href="/scans/{{ reviewed.id }}">scan {{ reviewed.id }}</a>{% if reviewed.ref %}, {{ reviewed.ref }}{% endif %}{% if reviewed.finished_at %}, {{ since(reviewed.finished_at, now) }}{% endif %}</span></div>
-  <div class="card-body">
-    {{ ai_note(review, "/scans/" ~ reviewed.id ~ "/review?back=target", ai_on, ai_limit, "Review with " ~ ai_name, ai_name) }}
-    {% if ai_on and not review %}<p class="muted small">{{ ai_name }} reads what the scanners recorded about this scan (findings,
-      messages and the short code excerpts kept with them) and says what matters most. Nothing is sent until you ask.</p>{% endif %}
+{% if target.scans %}
+<section class="card" id="recent">
+  <div class="card-head"><h2>Recent scans</h2><a class="small" href="?tab=scans">All {{ target.scans|length }} scans</a></div>
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>#</th><th>Result</th><th>Version</th><th class="opt">Finished</th></tr></thead>
+    <tbody>
+    {% for s in target.scans[:3] %}
+      <tr class="link">
+        <td><a class="row-link" href="/scans/{{ s.id }}">{{ s.id }}</a></td>
+        <td>{{ result(s, progress.get(s.id)) }}</td>
+        <td class="small"><span class="mono">{{ s.ref or "" }} {{ (s.commit_sha or "")[:10] }}</span>
+          {%- if s.kind == "recheck" %} <span class="pill">advisories re-checked</span>{% endif %}</td>
+        <td class="opt small">{{ when(s.finished_at) }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
   </div>
 </section>
 {% endif %}
 
+{% elif pane == "findings" %}
 <section class="card" id="findings">
   <div class="card-head">
-    <div class="headline"><h2>Findings</h2>
-      <nav class="segmented" aria-label="Which findings">
-        {% for s in ("open", "suppressed", "fixed") %}
-        <a href="?status={{ s }}#findings" {% if s == status %}class="on" aria-current="true"{% endif %}>{{ s|capitalize }} {{ counts.get(s, 0) }}</a>
-        {% endfor %}
-      </nav></div>
+    <h2 class="sr-only">Findings</h2>
+    <nav class="segmented" aria-label="Which findings">
+      {% for s in ("open", "suppressed", "fixed") %}
+      <a href="?tab=findings{% if s != 'open' %}&amp;status={{ s }}{% endif %}" {% if s == status %}class="on" aria-current="true"{% endif %}>{{ s|capitalize }} {{ counts.get(s, 0) }}</a>
+      {% endfor %}
+    </nav>
     {{ search(table, "Search findings", "finding") }}
     {{ look_switch(look, looks) }}
   </div>
@@ -269,7 +278,7 @@
   {% endif %}
 </section>
 
-{% if rules %}
+{% if rules and status == "suppressed" %}
 <section class="card" id="rules">
   <div class="card-head"><h2>Rules suppressed in some files</h2>
     <span class="muted small">Each takes in its findings there now and the ones later scans find, new code included</span></div>
@@ -284,7 +293,7 @@
         <td class="small">{{ r.reason|replace("_", " ")|capitalize }}: {{ r.note }}
           <div class="sub">by {{ r.created_by }}, {{ since(r.created_at, now) }}</div></td>
         <td class="opt small">{% if not r.active(now) %}<span class="pill warn">expired</span>{% elif r.until %}{{ when(r.until) }}{% else %}permanent{% endif %}</td>
-        <td class="num small"><a href="?status=suppressed&amp;q={{ r.rule_id|urlencode }}#findings">{{ covered.get(r.id, 0) }}</a></td>
+        <td class="num small"><a href="?tab=findings&amp;status=suppressed&amp;q={{ r.rule_id|urlencode }}">{{ covered.get(r.id, 0) }}</a></td>
         <td><form method="post" action="/rule-suppressions/{{ r.id }}/remove">
           <button class="ghost small" title="Its findings open again, and later scans leave new ones open">Remove</button></form></td>
       </tr>
@@ -293,12 +302,14 @@
   </table>
   </div>
 </section>
+{% elif rules %}
+<p class="foot-note">{{ rules|length }} {{ "rule is" if rules|length == 1 else "rules are" }} suppressed in some files:
+  <a href="?tab=findings&amp;status=suppressed#rules">see {{ "it" if rules|length == 1 else "them" }} under Suppressed</a>.</p>
 {% endif %}
 
-{{ sections(app, app_scan) }}
-
+{% elif pane == "scans" %}
 <section class="card" id="scans">
-  <div class="card-head"><h2>Scans</h2>{{ search(scans, "Search scans", "scan") }}</div>
+  <div class="card-head"><h2 class="sr-only">Scans</h2>{{ search(scans, "Search scans", "scan") }}</div>
   <div class="table-wrap">
   <table>
     <thead><tr>
@@ -322,19 +333,24 @@
     </tbody>
   </table>
   </div>
+  {% if target.scans|length > scans.total %}<div class="card-foot small muted">The latest {{ scans.total }} of {{ target.scans|length }} scans.</div>{% endif %}
 </section>
 
-{{ export_dialog("Export " ~ target.name, [
-  ("Everything (JSON)", "/targets/" ~ target.id ~ "/export.json",
-   "Findings and scans" ~ (", with Barkley's reports" if target.profile == "ha" else "") ~ "."),
-  ("SARIF", "/targets/" ~ target.id ~ "/export.sarif", "For GitHub code scanning, DefectDojo and the like."),
-  ("Open findings (CSV)", "/export/findings.csv?status=open&target=" ~ target.id, "A spreadsheet of what is open."),
-  ("All findings (CSV)", "/export/findings.csv?target=" ~ target.id, "Open, suppressed and fixed, with each suppression's reason."),
-]) }}
+{% elif pane == "app" %}
+{{ sections(app, app_scan) }}
 
-<div id="notify" popover class="modal" role="dialog" aria-label="Notifications">
-  {{ modal_head("notify", "Notifications") }}
-  <div class="modal-body">
+{% elif pane == "settings" %}
+{#- Each setting saves on its own; the page says which was saved (?saved=). -#}
+{% macro saved_note(key) %}{% if saved == key %}<p class="saved small" role="status">{{ icon("check", 16) }} Saved</p>{% endif %}{% endmacro %}
+<div class="card settings">
+  <section class="setting" id="notify">
+    {% set own = target.notify_exposure or target.notify_min_severity
+                 or target.notify_clean_updates is not none or target.notify_failures is not none %}
+    <div class="setting-about"><h2>Notifications
+      {%- if target.notify_muted %} <span class="pill warn">Muted</span>{% elif own %} <span class="pill accent">Its own settings</span>{% endif %}</h2>
+      <p class="muted small">What the notify service announces about {{ "this app" if ha else "this repository" }}.
+        "Default" follows its own settings.</p>
+      {{ saved_note("notify") }}</div>
     <form method="post" action="/targets/{{ target.id }}/notify" class="stack">
       {% if not notifier or not notifier.services %}
       <p class="alert warn small">Notifications are off: the notify service has no SCENTRY_NOTIFY_URLS.
@@ -342,7 +358,7 @@
       {% endif %}
       <label class="check"><input type="checkbox" name="muted" value="on" {% if target.notify_muted %}checked{% endif %}>
         Mute: no messages about this target at all</label>
-      {% if target.profile == "ha" %}
+      {% if ha %}
       {% set levels = {"medium": "Needs training or worse (medium Exposure and up)", "high": "Needs a leash (high Exposure)", "none": "Never: only signs of a threat"} %}
       <label class="field">A sign of a threat is always announced. Exposure too, from
         <select name="exposure">
@@ -362,30 +378,68 @@
       {% endif %}
       <label class="field">When its scans start failing
         {{ choice("failures", target.notify_failures, defaults.get("failures")) }}</label>
-      <div class="form-actions">
-        <button type="button" class="ghost" popovertarget="notify" popovertargetaction="hide">Cancel</button>
-        <button>Save</button></div>
+      <div class="form-actions"><button>Save notifications</button></div>
     </form>
-  </div>
-</div>
+  </section>
 
-{% if not target.hacs_removed_at %}
-<div id="schedule" popover class="modal" role="dialog" aria-label="Rescans">
-  {{ modal_head("schedule", "Rescans") }}
-  <div class="modal-body">
-    <form method="post" action="/targets/{{ target.id }}/interval" class="stack">
-      <p class="small muted">Code that hasn't changed can still gain findings: new advisories for its
+  {% if not target.hacs_removed_at %}
+  <section class="setting" id="rescans">
+    <div class="setting-about"><h2>Rescans</h2>
+      <p class="muted small">Code that hasn't changed can still gain findings: new advisories for its
         dependencies, new scanner rules. A rescan is due this long after the last scan.</p>
+      {{ saved_note("rescans") }}</div>
+    <form method="post" action="/targets/{{ target.id }}/interval" class="stack">
       <label class="field">Rescan every
         <span class="inline"><input name="interval_hours" type="number" min="0" max="{{ max_interval }}" value="{{ target.interval_hours }}" class="short" required> hours</span>
-        <span class="hint">0: only when you ask. A day is 24, a week 168; at most {{ max_interval }} (90 days).</span></label>
-      <div class="form-actions">
-        <button type="button" class="ghost" popovertarget="schedule" popovertargetaction="hide">Cancel</button>
-        <button>Save</button></div>
+        <span class="hint">Now {{ target.interval_hours|every if target.interval_hours else "only when you ask" }}. 0: only when you ask. A day is 24, a week 168; at most {{ max_interval }} (90 days).</span></label>
+      <div class="form-actions"><button>Save rescans</button></div>
     </form>
-  </div>
+  </section>
+  {% endif %}
+
+  {% if watchable %}
+  <section class="setting" id="commits">
+    <div class="setting-about"><h2>New commits</h2>
+      <p class="muted small">Scan each new commit on {{ target.ref or "the default branch" }}, as well as on the schedule above.</p>
+      {{ saved_note("commits") }}</div>
+    <div class="stack">
+      <p class="small">{% if target.watch_commits %}
+        <span class="pill good">On</span> Each new commit is scanned: checked
+        {{ target.head_checked_at|ago if target.head_checked_at else "not yet" }}
+        {%- if target.head_sha %}, at <span class="mono">{{ target.head_sha[:10] }}</span>{% endif %}.
+        {% else %}<span class="pill">Off</span> New commits aren't scanned; only {% if target.interval_hours %}{{ target.interval_hours|every }} and {% endif %}when you ask.{% endif %}</p>
+      {% if target.watch_commits and target.head_error %}<p class="small error-text">{{ target.head_error }}</p>{% endif %}
+      <form method="post" action="/targets/{{ target.id }}/watch">
+        <input type="hidden" name="on" value="{{ 'off' if target.watch_commits else 'on' }}">
+        <button class="ghost">{{ icon("eye", 16) }} {{ "Stop scanning new commits" if target.watch_commits else "Scan new commits" }}</button>
+      </form>
+    </div>
+  </section>
+  {% endif %}
+
+  {% if target.profile == "owned" %}
+  <section class="setting" id="listing">
+    <div class="setting-about"><h2>Listed under</h2>
+      <p class="muted small">Repositories › Mine is your own code; › Others, code you depend on or are checking.</p>
+      {{ saved_note("listing") }}</div>
+    <div class="stack">
+      <p class="small">Repositories › {{ "Mine" if target.mine else "Others" }}</p>
+      <form method="post" action="/targets/{{ target.id }}/mine">
+        <input type="hidden" name="on" value="{{ 'off' if target.mine else 'on' }}">
+        <button class="ghost">{{ icon("code", 16) }} {{ "Move to Others" if target.mine else "Move to Mine" }}</button>
+      </form>
+    </div>
+  </section>
+  {% endif %}
 </div>
-{% endif %}
+
+<div class="card settings danger-zone">
+  <section class="setting" id="danger">
+    <div class="setting-about"><h2>Remove</h2>
+      <p class="muted small">Deletes {{ target.name }} with its scans, findings and suppressions. It can't be undone.</p></div>
+    <div><button type="button" class="danger ghost" popovertarget="remove">{{ icon("trash", 16) }} Remove {{ target.name }}…</button></div>
+  </section>
+</div>
 
 <div id="remove" popover class="modal" role="dialog" aria-label="Remove">
   {{ modal_head("remove", "Remove " ~ target.name ~ "?") }}
@@ -398,4 +452,13 @@
     </form>
   </div>
 </div>
+{% endif %}
+
+{{ export_dialog("Export " ~ target.name, [
+  ("Everything (JSON)", "/targets/" ~ target.id ~ "/export.json",
+   "Findings and scans" ~ (", with Barkley's reports" if ha else "") ~ "."),
+  ("SARIF", "/targets/" ~ target.id ~ "/export.sarif", "For GitHub code scanning, DefectDojo and the like."),
+  ("Open findings (CSV)", "/export/findings.csv?status=open&target=" ~ target.id, "A spreadsheet of what is open."),
+  ("All findings (CSV)", "/export/findings.csv?target=" ~ target.id, "Open, suppressed and fixed, with each suppression's reason."),
+]) }}
 {% endblock %}

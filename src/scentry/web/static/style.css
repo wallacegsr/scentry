@@ -206,6 +206,9 @@ i.fill-d { background: var(--g-d); } i.fill-f { background: var(--g-f); } i.fill
 .tile .k { font-size: 0.75rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
 .tile .v { font-size: 1.15rem; font-weight: 600; margin-top: 2px; overflow-wrap: anywhere; }
 .tile .v.small { font-size: 0.9rem; font-weight: 500; }
+a.tile { color: var(--text); transition: border-color 0.15s ease; }
+a.tile:hover { text-decoration: none; border-color: var(--accent); }
+a.tile:hover .k { color: var(--accent); }
 
 /* --- Service chips ---------------------------------------------------------------- */
 .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 20px; }
@@ -310,8 +313,10 @@ input.short { width: 90px; }
   padding: 7px 14px; border-radius: 8px; border: 1px solid var(--accent); background: var(--accent);
   color: var(--on-accent); font-weight: 600; font-size: 0.9rem; line-height: 1.3; white-space: nowrap; }
 .btn:hover, button:hover { text-decoration: none; background: var(--accent-strong); border-color: var(--accent-strong); }
-.btn.ghost, button.ghost { background: var(--surface); color: var(--text); border-color: var(--line-strong); }
+.btn.ghost, button.ghost { background: var(--surface); color: var(--text); border-color: var(--line-strong);
+  box-shadow: var(--shadow); }
 .btn.ghost:hover, button.ghost:hover { background: var(--surface-2); border-color: var(--muted); }
+.btn.ghost .icon, button.ghost .icon { color: var(--muted); }
 .btn.danger, button.danger { background: var(--danger); border-color: var(--danger); color: #fff; }
 .btn.danger.ghost, button.danger.ghost { background: var(--surface); color: var(--danger);
   border-color: color-mix(in srgb, var(--danger) 40%, var(--line)); }
@@ -500,17 +505,49 @@ ul.places .sub { flex-basis: 100%; padding-left: 0; }
   .rg-body { padding: 4px 14px 12px 34px; }
 }
 
-/* Links to each part of a long page, under its header; it stays in view on a wide screen. */
-.jump { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; margin: 0 0 18px; padding: 6px;
-  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
-  box-shadow: var(--shadow); font-size: 0.88rem; }
-.jump a { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 6px;
-  color: var(--text); font-weight: 500; }
-.jump a:hover { background: var(--surface-2); text-decoration: none; }
-.jump .muted { font-weight: 400; }
+/* --- A target's page: its header, its tabs, its settings --------------------------- */
+.target-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between;
+  gap: 12px 24px; margin-bottom: 16px; }
+.target-id { min-width: 0; flex: 1 1 14rem; }
+.target-id h1 { overflow-wrap: anywhere; }
+.target-head .meta { margin-top: 6px; }
+.meta.dots { gap: 2px 0; }
+.meta.dots > span + span::before { content: "\00B7"; margin: 0 8px; color: var(--line-strong); }
+/* The tabs, and the page's two actions at their right; the bar stays in view on a wide
+   screen while a long list scrolls under it. */
+.pane-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px 16px;
+  margin: 0 0 22px; border-bottom: 1px solid var(--line); background: var(--bg); }
+.pane-bar .subtabs { flex: 1 1 auto; min-width: 0; margin: 0 0 -1px; border-bottom: 0; }
+.pane-bar .subtabs a { margin-bottom: 0; padding: 10px 14px 11px; }
+.pane-bar .subtabs a:first-child { padding-left: 2px; }
+.pane-bar .actions { flex: 0 0 auto; padding: 6px 0; }
 @media (min-width: 721px) {
-  .jump { position: sticky; top: var(--topbar); z-index: 10; }
-  html:has(.jump) { scroll-padding-top: calc(var(--topbar) + 64px); }
+  .pane-bar { position: sticky; top: var(--topbar); z-index: 10; }
+  html:has(.pane-bar) { scroll-padding-top: calc(var(--topbar) + 70px); }
+}
+@media (max-width: 720px) {
+  .meta.dots { flex-direction: column; }
+  .meta.dots > span + span::before { content: none; }
+  .pane-bar { flex-direction: column-reverse; align-items: stretch; }
+  .pane-bar .actions { padding: 0; }
+  .pane-bar .subtabs a { padding: 9px 9px 10px; }
+  .pane-bar .subtabs a:first-child { padding-left: 0; }
+}
+/* Settings: what each is about on the left, its form on the right. */
+.settings > .setting { display: grid; grid-template-columns: minmax(0, 19rem) minmax(0, 34rem);
+  gap: 12px 48px; padding: 20px 22px; }
+.settings > .setting + .setting { border-top: 1px solid var(--line); }
+.setting-about h2 { font-size: 1rem; }
+.setting-about p { margin: 6px 0 0; }
+/* The Findings tab's head: which, the search taking the room between, how shown. */
+#findings > .card-head .search-box { flex: 1 1 160px; }
+.setting .form-actions { justify-content: flex-start; }
+.setting p.small { margin: 0; }
+.saved { display: inline-flex; align-items: center; gap: 6px; color: var(--good); font-weight: 600; }
+.danger-zone { border-color: color-mix(in srgb, var(--danger) 35%, var(--line)); }
+.danger-zone h2 { color: var(--danger); }
+@media (max-width: 720px) {
+  .settings > .setting { grid-template-columns: minmax(0, 1fr); padding: 16px; }
 }
 
 /* The data-flow diagram (web/report.py lays it out; two drawings, one shown). */

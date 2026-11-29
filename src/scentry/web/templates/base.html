@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <title>{% block title %}Scentry{% endblock %}</title>
-  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/style.css?v={{ style_version }}">
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
   {#- Plain HTML refresh (the content security policy allows no scripts), only while a
       scan on this page is waiting or running, or the AI is still answering. -#}

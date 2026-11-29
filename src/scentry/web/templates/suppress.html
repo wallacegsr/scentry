@@ -3,7 +3,7 @@
 {% block title %}Suppress findings · {{ target.name }} · Scentry{% endblock %}
 {% block main %}
 <nav class="crumbs">{% for url, label in trail %}<a href="{{ url }}">{{ label }}</a><span class="sep">›</span>{% endfor %}
-  <a href="/targets/{{ target.id }}#findings">{{ target.name }}</a><span class="sep">›</span><span>Suppress findings</span></nav>
+  <a href="/targets/{{ target.id }}?tab=findings">{{ target.name }}</a><span class="sep">›</span><span>Suppress findings</span></nav>
 
 <div class="page-head">
   <div><h1>Suppress {{ found|length }} finding{{ "s" if found|length != 1 }}</h1>
@@ -14,7 +14,7 @@
 
 {% if not found %}
 <section class="card"><div class="card-body">
-  <p>None of the findings you ticked is open. <a href="/targets/{{ target.id }}#findings">Back to {{ target.name }}</a></p>
+  <p>None of the findings you ticked is open. <a href="/targets/{{ target.id }}?tab=findings">Back to {{ target.name }}</a></p>
 </div></section>
 {% else %}
 <form method="post" action="/targets/{{ target.id }}/suppress" class="stack">
@@ -47,7 +47,7 @@
   </section>
 
   <div class="form-actions">
-    <a class="btn ghost" href="/targets/{{ target.id }}#findings">Cancel</a>
+    <a class="btn ghost" href="/targets/{{ target.id }}?tab=findings">Cancel</a>
     <button>Suppress {{ found|length }} finding{{ "s" if found|length != 1 }}</button>
   </div>
 </form>

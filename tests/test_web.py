@@ -73,9 +73,10 @@ def test_add_target_queues_a_scan_and_escapes_untrusted_text(client):
                       title="<script>alert(1)</script>", severity="high",
                       evidence="<img src=x onerror=1>"))  # fmt: skip
         s.commit()
-    page = client.get("/targets/1", auth=AUTH).text
-    assert "<script>" not in page and "&lt;script&gt;" in page
-    assert "<img src=x" not in page
+    for tab in ("", "?tab=findings"):
+        page = client.get(f"/targets/1{tab}", auth=AUTH).text
+        assert "<script>" not in page and "<img src=x" not in page
+    assert "&lt;script&gt;" in page
     assert "owner/repo" in client.get("/others", auth=AUTH).text
     finding = client.get("/findings/1", auth=AUTH).text
     assert "<script>" not in finding and "&lt;img src=x" in finding
@@ -139,7 +140,9 @@ def test_suppress_and_reopen(client):
         f = s.get(Finding, 1)
         assert (f.status, f.suppressed_by) == ("suppressed", "admin")
         assert f.suppressed_until is not None
-    assert "test fixture" in client.get("/targets/1?status=suppressed", auth=AUTH).text
+    assert ok.headers["location"] == "/targets/1?tab=findings"
+    assert "test fixture" in client.get("/targets/1?tab=findings&status=suppressed",
+                                        auth=AUTH).text  # fmt: skip
     client.post("/findings/1/reopen", auth=AUTH)
     with db.SessionLocal() as s:
         assert s.get(Finding, 1).status == "open"
@@ -273,23 +276,30 @@ def test_notification_settings_per_target(client):
         s.add(NotifyState(id=1, services=1, defaults={"exposure": "high", "min_severity": "high",
                                                       "clean_updates": False, "failures": True}))
         s.commit()
-    page = client.get("/targets/1", auth=AUTH).text
+    settings = "/targets/1?tab=settings"
+    page = client.get(settings, auth=AUTH).text
     assert "default (Needs a leash (high Exposure))" in page and "default (on)" in page
-    assert "Notifications:" not in page  # nothing set yet
+    assert "Its own settings" not in page and "Muted" not in page  # nothing set yet
 
     form = {"exposure": "medium", "failures": "off", "clean_updates": "", "min_severity": ""}
-    assert client.post("/targets/1/notify", auth=AUTH, data=form).status_code == 303
+    r = client.post("/targets/1/notify", auth=AUTH, data=form)
+    assert r.status_code == 303
+    assert r.headers["location"] == "/targets/1?tab=settings&saved=notify#notify"
+    assert '<p class="saved small" role="status">' in client.get(r.headers["location"],
+                                                                 auth=AUTH).text  # fmt: skip
+    assert '<p class="saved small"' not in client.get(settings, auth=AUTH).text
     with db.SessionLocal() as s:
         t = s.get(Target, 1)
         assert (t.notify_muted, t.notify_exposure, t.notify_failures,
                 t.notify_clean_updates) == (False, "medium", False, None)  # fmt: skip
-    assert "Notifications: its own settings" in client.get("/targets/1", auth=AUTH).text
+    assert "Its own settings</span>" in client.get(settings, auth=AUTH).text
 
     client.post("/targets/1/notify", auth=AUTH, data={"muted": "on"})  # the rest back to default
     with db.SessionLocal() as s:
         t = s.get(Target, 1)
         assert (t.notify_muted, t.notify_exposure, t.notify_failures) == (True, None, None)
-    assert "Notifications: muted" in client.get("/targets/1", auth=AUTH).text
+    assert "Muted</span>" in client.get(settings, auth=AUTH).text
+    assert "notifications muted" in client.get("/targets/1", auth=AUTH).text  # the header too
 
     for bad in ({"exposure": "low"}, {"exposure": "70"}, {"min_severity": "info"}):
         assert client.post("/targets/1/notify", auth=AUTH, data=bad).status_code == 400
@@ -393,14 +403,71 @@ def test_grade_breakdown(client):
     tid = _owned_with_findings()
     page = " ".join(client.get(f"/targets/{tid}", auth=AUTH).text.split())
     assert "100 − 25 = 75, capped at 69 (an open critical: D at best)" in page
-    # Each problem opens its findings, and the page's parts are a link away at the top.
-    assert '<a href="?q=eval#findings">' in page
-    assert page.index('class="jump"') < page.index('id="grade"')
-    assert '<a href="#grade">Grade</a>' in page and '<a href="#scans">Scans</a>' in page
+    # Each problem opens its findings; the page's parts are tabs at the top.
+    assert '<a href="?tab=findings&amp;q=eval">' in page
+    assert page.index('class="pane-bar"') < page.index('id="grade"')
+    for tab in ("findings", "scans", "settings"):
+        assert f'href="?tab={tab}"' in page
+    assert '<a href="/targets/1" class="on" aria-current="page">Overview</a>' in page
+    assert 'id="findings"' not in page and 'id="scans"' not in page  # their own tabs
+    assert 'id="grade"' not in client.get(f"/targets/{tid}?tab=scans", auth=AUTH).text
     data = json.loads(client.get(f"/targets/{tid}/export.json", auth=AUTH).text)
     assert [(i["rule_id"], i["deduction"]) for i in data["target"]["grade_issues"]] == [
         ("eval", 25)]  # fmt: skip
 
+
+
+def test_a_targets_page_is_in_tabs(client):
+    """One part at a time: a long list of findings buries nothing else. Each tab's own
+    address; an unknown one is the Overview."""
+    tid = _owned_with_findings()
+    with db.SessionLocal() as s:  # 10 more problems: the Overview shows the 8 costing most
+        s.add_all([Finding(target_id=tid, fingerprint=f"m{n}", scanner="semgrep",
+                           rule_id=f"rule-{n}", title=f"problem {n}", severity="medium")
+                   for n in range(10)])  # fmt: skip
+        s.commit()
+
+    def get(query=""):
+        return client.get(f"/targets/{tid}{query}", auth=AUTH).text
+
+    page = get()
+    bar = page[page.index('class="pane-bar"'):page.index("</nav>", page.index('class="pane-bar"'))]
+    assert [t for t in ("Overview", "Findings", "Scans", "The app", "Settings") if t in bar] == [
+        "Overview", "Findings", "Scans", "Settings"]  # no report of an app: no tab for it
+    assert 'Findings <span class="badge">11</span>' in bar  # what is open
+    assert page.count('<td><span class="sev ') == 8 and "Show all 11 problems" in page
+    assert 'href="?problems=all#grade"' in page
+    assert get("?problems=all").count('<td><span class="sev ') == 11
+    assert get("?why_q=problem 3").count('<td><span class="sev ') == 1  # a search: all it finds
+    assert 'href="?tab=findings&amp;status=suppressed"' in page  # a count opens its findings
+    overview = f'<a href="/targets/{tid}" class="on" aria-current="page">Overview</a>'
+    for other in ("?tab=bogus", "?tab=app"):
+        assert overview in get(other) and 'id="recent"' in get(other)
+    findings = get("?tab=findings")
+    assert 'id="findings"' in findings and 'id="grade"' not in findings
+    assert '<a href="?tab=findings" class="on" aria-current="page">Findings' in findings
+    assert overview not in findings and 'id="recent"' not in findings
+    assert 'id="scans"' in get("?tab=scans")
+    # Scan now goes back to the tab it was pressed on.
+    for back, to in (("scans", f"/targets/{tid}?tab=scans"), ("overview", f"/targets/{tid}"),
+                     ("bogus", f"/targets/{tid}"), ("", f"/targets/{tid}")):
+        r = client.post(f"/targets/{tid}/scan", auth=AUTH, data={"back": back})
+        assert r.status_code == 303 and r.headers["location"] == to
+
+
+def test_the_stylesheet_address_changes_with_it(client):
+    """A browser that kept an older stylesheet fetches the new one after an upgrade."""
+    import hashlib
+    from pathlib import Path
+
+    import scentry.web
+
+    css = Path(scentry.web.__file__).parent / "static" / "style.css"
+    fingerprint = hashlib.sha256(css.read_bytes()).hexdigest()[:12]
+    page = client.get("/system", auth=AUTH).text
+    assert f'<link rel="stylesheet" href="/static/style.css?v={fingerprint}">' in page
+    r = client.get(f"/static/style.css?v={fingerprint}")
+    assert r.status_code == 200 and r.content == css.read_bytes()
 
 def test_repositories_are_mine_or_others_under_nested_tabs(client):
     def add(**data):
@@ -429,18 +496,18 @@ def test_repositories_are_mine_or_others_under_nested_tabs(client):
     assert 'href="/repos"' in client.get("/", auth=AUTH).text  # a card on the Overview
 
     # A repository's page says whose it is, and moves it.
-    page = client.get(f"/targets/{theirs}", auth=AUTH).text
+    page = client.get(f"/targets/{theirs}?tab=settings", auth=AUTH).text
     assert ('<nav class="crumbs"><a href="/code">Repositories</a><span class="sep">›</span>'
             '<a href="/repos">Others</a><span class="sep">›</span>') in page  # fmt: skip
     assert "Someone else&#39;s repository" in page and "Move to Mine" in page
     r = client.post(f"/targets/{theirs}/mine", auth=AUTH, data={"on": "on"})
-    assert r.headers["location"] == f"/targets/{theirs}"
+    assert r.headers["location"] == f"/targets/{theirs}?tab=settings&saved=listing#listing"
     assert "someone/tool" in client.get("/code", auth=AUTH).text
-    assert "Move to Others" in client.get(f"/targets/{theirs}", auth=AUTH).text
+    assert "Move to Others" in client.get(f"/targets/{theirs}?tab=settings", auth=AUTH).text
     assert client.post(f"/targets/{mine}/mine", auth=AUTH, data={"on": "x"}).status_code == 400
     # A Home Assistant target isn't anyone's code.
     assert client.post(f"/targets/{card}/mine", auth=AUTH, data={"on": "on"}).status_code == 400
-    page = client.get(f"/targets/{card}", auth=AUTH).text
+    page = client.get(f"/targets/{card}?tab=settings", auth=AUTH).text
     assert "Move to" not in page and '<a href="/others">Not installed</a>' in page
 
 
@@ -448,8 +515,9 @@ def test_the_rescan_interval_can_be_changed(client):
     r = client.post("/targets", auth=AUTH, data={
         "profile": "owned", "source": "https://github.com/me/app.git", "mine": "1"})  # fmt: skip
     tid = int(r.headers["location"].rsplit("/", 1)[1])
-    page = client.get(f"/targets/{tid}", auth=AUTH).text
-    assert "<span>rescanned every week</span>" in page and "Rescans: every week</button>" in page
+    assert "<span>rescanned every week</span>" in client.get(f"/targets/{tid}", auth=AUTH).text
+    page = client.get(f"/targets/{tid}?tab=settings", auth=AUTH).text
+    assert "Now every week." in page
     assert ('<input name="interval_hours" type="number" min="0" max="2160" value="168"'
             in page)  # fmt: skip
 
@@ -461,9 +529,10 @@ def test_the_rescan_interval_can_be_changed(client):
                                ("336", 336, "every 2 weeks"), ("99999", 2160, "every 90 days"),
                                ("-5", 0, "only when you ask"), ("0", 0, "only when you ask")):
         r = client.post(f"/targets/{tid}/interval", data={"interval_hours": sent}, auth=AUTH)
-        assert r.status_code == 303 and r.headers["location"] == f"/targets/{tid}"
+        assert r.status_code == 303
+        assert r.headers["location"] == f"/targets/{tid}?tab=settings&saved=rescans#rescans"
         assert saved() == hours
-        assert f"Rescans: {words}</button>" in client.get(f"/targets/{tid}", auth=AUTH).text
+        assert f"Now {words}." in client.get(r.headers["location"], auth=AUTH).text
     assert "rescanned" not in client.get(f"/targets/{tid}", auth=AUTH).text  # 0: no schedule
     assert client.post(f"/targets/{tid}/interval", data={"interval_hours": "weekly"},
                        auth=AUTH).status_code == 422  # fmt: skip
@@ -480,4 +549,4 @@ def test_the_rescan_interval_can_be_changed(client):
         s.add(gone)
         s.commit()
         gone_id = gone.id
-    assert "Rescans:" not in client.get(f"/targets/{gone_id}", auth=AUTH).text
+    assert 'id="rescans"' not in client.get(f"/targets/{gone_id}?tab=settings", auth=AUTH).text

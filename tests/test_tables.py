@@ -115,18 +115,18 @@ def test_findings_lead_to_their_own_page(client):
                                                      ("Bad thing", "critical")])])  # fmt: skip
         s.commit()
         tid = t.id
-    def listed(query=""):  # the findings table, not the grade's above it
-        page = client.get(f"/targets/{tid}{query}", auth=AUTH).text
+    def listed(query=""):  # the Findings tab's table
+        page = client.get(f"/targets/{tid}?tab=findings{query}", auth=AUTH).text
         return page[page.index('id="findings"'):]
 
     page = listed()
     assert page.index("Bad thing") < page.index("Low thing")  # worst first
-    page = listed("?sort=title")
+    page = listed("&sort=title")
     assert page.index("Bad thing") < page.index("Low thing")
-    page = listed("?sort=title&dir=desc")
+    page = listed("&sort=title&dir=desc")
     assert page.index("Low thing") < page.index("Bad thing")
-    page = client.get(f"/targets/{tid}", auth=AUTH).text
-    assert 'href="/findings/2"' in page and 'popovertarget="remove"' in page
+    assert 'href="/findings/2"' in client.get(f"/targets/{tid}?tab=findings", auth=AUTH).text
+    assert 'popovertarget="remove"' in client.get(f"/targets/{tid}?tab=settings", auth=AUTH).text
     finding = client.get("/findings/2", auth=AUTH).text
     assert "Bad thing" in finding and 'popovertarget="suppress"' in finding
     assert client.post("/findings/2/suppress", auth=AUTH, data={

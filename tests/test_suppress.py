@@ -50,28 +50,30 @@ def _findings():
 
 
 def test_last_seen_column(client):
-    page = client.get("/targets/1?view=table", auth=AUTH).text
+    page = client.get("/targets/1?tab=findings&view=table", auth=AUTH).text
     assert ">Last seen</a>" in page and ">First seen</a>" in page
     assert "1 hour ago" in page and "9 days ago" in page  # finding 1: last and first seen
-    newest = client.get("/targets/1?view=table&sort=last&dir=desc", auth=AUTH).text
+    newest = client.get("/targets/1?tab=findings&view=table&sort=last&dir=desc", auth=AUTH).text
     assert newest.index("no-csrf-token 1") < newest.index("no-csrf-token 2") < newest.index(
         "bind-all 4")  # fmt: skip
 
 
 def test_ticking(client):
-    page = client.get("/targets/1", auth=AUTH).text
+    page = client.get("/targets/1?tab=findings", auth=AUTH).text
     assert '<form id="pick" method="get" action="/targets/1/suppress"' in page
     assert page.count('form="pick"') == 4 and "checked" not in page  # the 4 open ones
-    assert 'href="?select=all#findings">tick all 4 shown</a>' in page
+    assert 'href="?tab=findings&amp;select=all#findings">tick all 4 shown</a>' in page
 
-    csrf = client.get("/targets/1", params={"q": "csrf", "select": "all"}, auth=AUTH).text
+    csrf = client.get("/targets/1", params={"tab": "findings", "q": "csrf", "select": "all"},
+                      auth=AUTH).text  # fmt: skip
     assert csrf.count('form="pick"') == 3 and csrf.count(" checked>") == 3
-    assert 'href="?q=csrf#findings">untick</a>' in csrf
+    assert 'href="?tab=findings&amp;q=csrf#findings">untick</a>' in csrf
     sorting = re.findall(r'href="([^"]*sort=[^"]*)"', csrf)
     assert sorting and not any("select" in h for h in sorting)  # sorting unticks
     assert 'name="select"' not in csrf  # and so does searching again
 
-    assert 'form="pick"' not in client.get("/targets/1?status=suppressed", auth=AUTH).text
+    suppressed = client.get("/targets/1?tab=findings&status=suppressed", auth=AUTH).text
+    assert 'form="pick"' not in suppressed and 'id="findings"' in suppressed
 
 
 def test_suppress_page_shows_only_this_targets_open_findings(client):
@@ -95,7 +97,7 @@ def test_suppress_many_with_one_note_or_each_its_own(client):
 
     ok = client.post("/targets/1/suppress", data={**form, "note": "Jinja, not Django"},
                      auth=AUTH)  # fmt: skip
-    assert ok.status_code == 303 and ok.headers["location"] == "/targets/1#findings"
+    assert ok.status_code == 303 and ok.headers["location"] == "/targets/1?tab=findings"
     found = _findings()
     assert [found[i].suppression_note for i in (1, 2, 3)] == [
         "Jinja, not Django", "uses a token header instead", "Jinja, not Django"]
@@ -186,7 +188,8 @@ def test_suppress_a_rule_in_a_folder(client):
     assert cross.status_code == 403 and _findings()[7].status == "open"
 
     ok = client.post("/findings/7/suppress-rule", data=form, auth=AUTH)
-    assert ok.status_code == 303 and ok.headers["location"] == "/targets/1#rules"
+    assert ok.status_code == 303
+    assert ok.headers["location"] == "/targets/1?tab=findings&status=suppressed#rules"
     found = _findings()
     for i in (7, 8):
         assert (found[i].status, found[i].rule_suppression_id, found[i].suppressed_until,
@@ -198,12 +201,15 @@ def test_suppress_a_rule_in_a_folder(client):
     same = client.post("/findings/9/suppress-rule", data={**form, "pattern": "web/"}, auth=AUTH)
     assert same.status_code == 400 and "already suppressed in files matching web/" in same.text
 
-    # The target lists them, its suppressed findings and each finding say which covers them.
-    page = client.get("/targets/1", auth=AUTH).text
+    # The target lists them under its suppressed findings, which, and each finding, say
+    # which covers them. The open ones say where to find them.
+    page = client.get("/targets/1?tab=findings&status=suppressed", auth=AUTH).text
     assert '<section class="card" id="rules">' in page and "Jinja, not Django" in page
-    assert 'href="?status=suppressed&amp;q=no-csrf-token#findings">2</a>' in page
-    assert ('the rule, in <span class="mono">web/templates/</span>'
-            in client.get("/targets/1?status=suppressed", auth=AUTH).text)  # fmt: skip
+    assert 'href="?tab=findings&amp;status=suppressed&amp;q=no-csrf-token">2</a>' in page
+    assert 'the rule, in <span class="mono">web/templates/</span>' in page
+    page = client.get("/targets/1?tab=findings", auth=AUTH).text
+    assert 'id="rules"' not in page and "2 rules are suppressed in some files" in page
+    assert 'href="?tab=findings&amp;status=suppressed#rules"' in page
     assert "for this rule in files matching <code>web/templates/</code>" in client.get(
         "/findings/8", auth=AUTH).text  # fmt: skip
     export = client.get("/targets/1/export.json", auth=AUTH).json()["target"]
@@ -218,14 +224,16 @@ def test_suppress_a_rule_in_a_folder(client):
     assert _findings()[8].rule_suppression_id is None
     assert client.post("/rule-suppressions/99/remove", auth=AUTH).status_code == 404
     r = client.post("/rule-suppressions/1/remove", auth=AUTH)
-    assert r.status_code == 303 and r.headers["location"] == "/targets/1#rules"
+    assert r.status_code == 303
+    assert r.headers["location"] == "/targets/1?tab=findings&status=suppressed#rules"
     found = _findings()
     assert (found[7].status, found[7].rule_suppression_id) == ("suppressed", 2)  # web/
     assert (found[8].status, found[9].rule_suppression_id) == ("open", 2)
     client.post("/rule-suppressions/2/remove", auth=AUTH)
     found = _findings()
     assert [(found[i].status, found[i].rule_suppression_id) for i in (7, 9)] == [("open", None)] * 2
-    assert 'id="rules"' not in client.get("/targets/1", auth=AUTH).text
+    page = client.get("/targets/1?tab=findings&status=suppressed", auth=AUTH).text
+    assert 'id="rules"' not in page and "suppressed in some files" not in page
 
     # Removing the target removes its rule suppressions.
     client.post("/findings/7/suppress-rule", data=form, auth=AUTH)
@@ -236,7 +244,7 @@ def test_suppress_a_rule_in_a_folder(client):
 
 def test_findings_grouped_by_rule(client):
     """The default look: a row per rule, opening to its places, so a long list stays short."""
-    page = client.get("/targets/1", auth=AUTH).text
+    page = client.get("/targets/1?tab=findings", auth=AUTH).text
     assert page.count('class="rule-group"') == 2  # no-csrf-token (3 places) and bind-all
     assert "3 places" in page and "1 place<" in page
     assert page.count('<details class="rule-group" open>') == 2  # few findings: all open
@@ -248,11 +256,11 @@ def test_findings_grouped_by_rule(client):
             s.add(Finding(target_id=1, fingerprint=f"g{n}", scanner="bandit", rule_id="B404",
                           title="blacklist", severity="low", file=f"m{n}.py", line=n))  # fmt: skip
         s.commit()
-    long = client.get("/targets/1", auth=AUTH).text
+    long = client.get("/targets/1?tab=findings", auth=AUTH).text
     assert long.count('class="rule-group"') == 3 and "rule-group\" open" not in long
     assert long.index("no-csrf-token 1") < long.index("bandit: B404")  # the worst first
     assert "10 places" in long
     # Chosen, a table stays the look; the switch offers all three.
-    r = client.get("/targets/1?view=table", auth=AUTH)
+    r = client.get("/targets/1?tab=findings&view=table", auth=AUTH)
     assert "scentry_findings_view=table" in r.headers["set-cookie"]
     assert 'class="rule-group"' not in r.text and "By rule" in r.text

@@ -254,7 +254,7 @@ def test_the_portal(settings):
         note.status, note.model, note.finished_at = "done", "claude-opus-5-5", utcnow()
         note.result = {**FINDING_ANSWER, "summary": "<script>alert(1)</script>"}
         session.commit()
-    assert "explained" in client.get(f"/targets/{tid}", auth=auth).text  # in the list
+    assert "explained" in client.get(f"/targets/{tid}?tab=findings", auth=auth).text
     page = client.get(f"/findings/{fid}", auth=auth).text
     assert "<script>alert(1)" not in page and "&lt;script&gt;" in page  # shown as text
     assert "looks real" in page and "It can be wrong" in page and "Ask again" in page
@@ -277,8 +277,8 @@ def test_the_portal(settings):
 
 
 def test_the_review_is_on_the_targets_page(settings):
-    """The review of the scan a target is graded by is on the target's page, a link away
-    at the top: not only on that scan's page, reached from the bottom of a long list."""
+    """The review of the scan a target is graded by is on the target's Overview, the tab
+    it opens on: not only on that scan's page, reached from the bottom of a long list."""
     from scentry.web.app import create_app
 
     client = TestClient(create_app(settings), follow_redirects=False)
@@ -287,8 +287,8 @@ def test_the_review_is_on_the_targets_page(settings):
         f = owned_finding(session)
         tid, sid = f.target_id, f.last_seen_scan_id
     page = client.get(f"/targets/{tid}", auth=auth).text
-    assert 'id="review"' not in page and 'href="#review"' not in page  # AI is off
-    assert 'href="#findings"' in page and f'<a href="/scans/{sid}">scan {sid}</a>' in page
+    assert 'id="review"' not in page  # AI is off
+    assert 'href="?tab=findings"' in page and f'<a href="/scans/{sid}">scan {sid}</a>' in page
 
     with db.SessionLocal() as session:
         state = ai.state_row(session)
@@ -296,7 +296,7 @@ def test_the_review_is_on_the_targets_page(settings):
             True, "claude-opus-5-5", utcnow(), 50)  # fmt: skip
         session.commit()
     page = client.get(f"/targets/{tid}", auth=auth).text
-    assert 'id="review"' in page and 'href="#review"' in page and "Review with Claude" in page
+    assert 'id="review"' in page and "Review with Claude" in page
     assert f'action="/scans/{sid}/review?back=target"' in page
     r = client.post(f"/scans/{sid}/review?back=target", auth=auth)
     assert r.status_code == 303 and r.headers["location"] == f"/targets/{tid}#review"
@@ -311,7 +311,9 @@ def test_the_review_is_on_the_targets_page(settings):
         session.commit()
     page = client.get(f"/targets/{tid}", auth=auth).text
     assert "Mostly fine." in page and "Ask again" in page and 'http-equiv="refresh"' not in page
-    assert page.index('id="review"') < page.index('id="findings"') < page.index('id="scans"')
+    assert page.index('id="review"') < page.index('id="grade"') < page.index('id="recent"')
+    assert 'id="findings"' not in page  # its own tab, with the scans
+    assert "Mostly fine." not in client.get(f"/targets/{tid}?tab=findings", auth=auth).text
 
 
 def test_whose_code_the_question_says_it_is(session):

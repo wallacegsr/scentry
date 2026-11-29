@@ -3,7 +3,7 @@
 {% block title %}{{ f.title }} · {{ target.name }} · Scentry{% endblock %}
 {% block main %}
 <nav class="crumbs">{% for url, label in trail %}<a href="{{ url }}">{{ label }}</a><span class="sep">›</span>{% endfor %}
-  <a href="/targets/{{ target.id }}?status={{ f.status }}#findings">{{ target.name }}</a><span class="sep">›</span><span>Finding</span></nav>
+  <a href="/targets/{{ target.id }}?tab=findings&amp;status={{ f.status }}">{{ target.name }}</a><span class="sep">›</span><span>Finding</span></nav>
 
 <div class="page-head">
   <div>
@@ -26,7 +26,7 @@
 {% if f.status == "suppressed" %}
 <p class="alert warn small">{{ (f.suppression_reason or "")|replace("_", " ")|capitalize }} by {{ f.suppressed_by }}
   {%- if by_rule %}, for this rule in files matching <code>{{ by_rule.pattern }}</code>
-  (<a href="/targets/{{ target.id }}#rules">rules suppressed in {{ target.name }}</a>){% endif %}:
+  (<a href="/targets/{{ target.id }}?tab=findings&amp;status=suppressed#rules">rules suppressed in {{ target.name }}</a>){% endif %}:
   {{ f.suppression_note }} · {{ "until " ~ when(f.suppressed_until) if f.suppressed_until else "permanent" }}</p>
 {% endif %}
 

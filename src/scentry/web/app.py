@@ -8,6 +8,7 @@ import base64
 import binascii
 import collections
 import datetime
+import hashlib
 import ipaddress
 import json
 import logging
@@ -77,6 +78,11 @@ CSP = (
 # row per rule, opening to its places). And how each is shown until someone chooses.
 LOOKS = {"targets": ("cards", "table"), "findings": ("rules", "cards", "table")}
 DEFAULT_LOOK = {"targets": "table", "findings": "rules"}
+# A target's page, in tabs (?tab=). The app's only with Barkley's report of it.
+PANES = ("overview", "findings", "scans", "app", "settings")
+PROBLEMS_SHOWN = 8  # the grade's problems on the Overview, before "show all"
+# Where the rules suppressed in some files are listed: under the suppressed findings.
+RULES_TAB = "tab=findings&status=suppressed#rules"
 
 
 def chosen_look(request: Request, what: str) -> tuple[str, bool]:
@@ -344,6 +350,12 @@ def bucket(score: int | None) -> str:
     return next(letter for floor, letter in findings.GRADES if score >= floor).lower()
 
 
+def file_version(path: Path) -> str:
+    """A short fingerprint of a file, for its address (style.css?v=...): a browser that
+    kept an older copy fetches the new one, since its address changed with it."""
+    return hashlib.sha256(path.read_bytes()).hexdigest()[:12]
+
+
 def shown(scan: Scan | None) -> dict:
     """How a scan's result is shown: the chip's colour (tone) and words (label), a note
     beside it, what hovering says (title), the line under a page's big chip (detail), and
@@ -520,7 +532,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     templates = Jinja2Templates(directory=HERE / "templates")
     templates.env.globals.update(version=__version__, reasons=SUPPRESSION_REASONS,
                                  default_days=DEFAULT_SUPPRESSION_DAYS,
-                                 max_interval=MAX_INTERVAL_HOURS)  # fmt: skip
+                                 max_interval=MAX_INTERVAL_HOURS,
+                                 style_version=file_version(HERE / "static/style.css"))  # fmt: skip
     templates.env.filters["ago"] = ago
     templates.env.filters["every"] = every
     templates.env.filters["bucket"] = bucket
@@ -1071,6 +1084,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     session: Session = session_dep, user: str = user_dep):  # fmt: skip
         target = get_target(session, target_id)
         status = status if status in ("open", "suppressed", "fixed") else "open"
+        params = request.query_params
+        pane = params.get("tab")
         now = utcnow()
         live = progress(session, target.scans, now)
         counts = dict(
@@ -1095,15 +1110,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 select(Finding).where(Finding.target_id == target.id,
                                       Finding.status == "open")).all()  # fmt: skip
             why = findings.issues(open_now)
-        notes = ai.notes_for(session, "finding", (f.id for f in found))
         graded = _graded(target.scans, target.installed_version
                          if category(target) == "ha" else None)  # fmt: skip
-        latest = next((s for s in target.scans if s.status == "done"), None)
+        shown = next((s for s in (graded, *target.scans)
+                      if s is not None and s.status == "done" and s.report), None)  # fmt: skip
+        app_info = app_parts(shown, target.name)
+        # The page's tabs. Each shows one part, so none is buried under another's rows.
+        panes = [p for p in PANES if p != "app" or app_info]
+        pane = pane if pane in panes else "overview"
+        # Only the Findings tab shows what the AI said about each finding.
+        notes = (ai.notes_for(session, "finding", (f.id for f in found))
+                 if pane == "findings" else {})  # fmt: skip
+        latest =next((s for s in target.scans if s.status == "done"), None)
         # The AI's review of the scan the page is graded by: here, not only on its page.
         reviewed = graded or latest
         review = ai.note_for(session, "scan", reviewed.id) if reviewed else None
         asking = any(n.status in ai.PENDING for n in (*notes.values(), review) if n)
-        params = request.query_params
         table = view(params, found, anchor="findings", default="severity",
                      sorts={"severity": lambda f: (f.same_as is not None,
                                                    SEVERITY_RANK.get(f.severity, 9)),
@@ -1124,7 +1146,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                 "points": lambda i: i.deduction},
                          text=lambda i: [i.title, i.scanner, i.rule_id, i.severity,
                                          *i.also])  # fmt: skip
-        scans = view(params, target.scans[:25], prefix="scans_", anchor="scans",
+        scans = view(params, target.scans[:50], prefix="scans_", anchor="scans",
                      default="id", default_desc=True, desc_first=("id", "score", "finished"),
                      sorts={"id": lambda s: s.id, "score": standing,
                             "version": lambda s: s.ref, "finished": lambda s: s.finished_at},
@@ -1135,22 +1157,29 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         here = urlencode([(k, v) for k, v in params.multi_items() if k != "refresh"])
         # Ticking every open finding the table shows (after a search, say): no scripts.
         unticked = [(k, v) for k, v in params.multi_items() if k not in ("select", "refresh")]
-        shown = next((s for s in (graded, *target.scans)
-                      if s is not None and s.status == "done" and s.report), None)  # fmt: skip
         look, asked = chosen_look(request, "findings")
+        on_findings = pane == "findings"
         plain_by = {s.id: barkley_report.words(s) for s in target.scans if s.plain}
-        said = {f.id: r for f in table.rows if f.scanner == "barkley" and (
+        said = {f.id: r for f in table.rows if on_findings and f.scanner == "barkley" and (
             r := barkley_report.rule_words(plain_by.get(f.last_seen_scan_id, {}), f.rule_id))}
+        # The Overview shows the problems costing most; the rest a click away.
+        problems = why_table.rows
+        if not (why_table.q or params.get("problems") == "all"):
+            problems = problems[:PROBLEMS_SHOWN]
+        keep = [(k, v) for k, v in params.multi_items() if k not in ONCE and k != "problems"]
         response = page(request, session, "target.html", tab=tab, target=target, table=table,
+                    pane=pane, panes=panes, saved=params.get("saved"),
                     look=look, looks=look_links(request, "findings"), said=said,
-                    rule_groups=by_rule(table.rows) if look == "rules" else [],
+                    rule_groups=by_rule(table.rows) if on_findings and look == "rules" else [],
                     done_notes={i for i, n in notes.items() if n.status == "done"},
                     reviewed=reviewed, review=review,
                     ai_limit=ai.limit_reached(session.get(AiState, 1), now),
-                    app=app_parts(shown, target.name), app_scan=shown,
+                    app=app_info, app_scan=shown,
                     picking=status == "open", ticked=params.get("select") == "all",
                     tick_all=f"?{urlencode([*unticked, ('select', 'all')])}#findings",
                     untick=f"?{urlencode(unticked)}#findings",
+                    problems=problems, problems_shown=PROBLEMS_SHOWN,
+                    all_problems=f"?{urlencode([*keep, ('problems', 'all')])}#grade",
                     why_table=why_table, scans=scans, counts=counts, notes=notes,
                     rules={r.id: r for r in target.rule_suppressions}, covered=covered,
                     ai_on=ai.enabled(session),
@@ -1241,11 +1270,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return download(s["body"], "text/markdown",
                         export.filename(f"{s['target'].name}-finding-{finding_id}", "md"))
 
+    def target_tab(target_id: int, pane: str, saved: str = "", anchor: str = "") -> str:
+        """A tab of a target's page; with "saved", the note that a setting was saved."""
+        query = urlencode([(k, v) for k, v in (("tab", pane), ("saved", saved))
+                           if v and v != "overview"])  # fmt: skip
+        return f"/targets/{target_id}{'?' + query if query else ''}{anchor}"
+
     @app.post("/targets/{target_id}/scan")
-    def scan_now(target_id: int, session: Session = session_dep, user: str = user_dep):
+    def scan_now(target_id: int, back: str = Form(""), session: Session = session_dep,
+                 user: str = user_dep):  # fmt: skip
+        """Back to the tab the button was pressed on."""
         target = get_target(session, target_id)
         worker.enqueue(session, target, target.ref)
-        return RedirectResponse(f"/targets/{target_id}", 303)
+        return RedirectResponse(target_tab(target_id, back if back in PANES else ""), 303)
 
     @app.post("/targets/{target_id}/watch")
     def target_watch(target_id: int, on: str = Form(...), session: Session = session_dep,
@@ -1257,7 +1294,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         target.watch_commits = on == "on"
         target.head_checked_at = None  # look straight away
         session.commit()
-        return RedirectResponse(f"/targets/{target_id}", 303)
+        return RedirectResponse(target_tab(target_id, "settings", "commits", "#commits"), 303)
 
     @app.post("/targets/{target_id}/mine")
     def target_mine(target_id: int, on: str = Form(...), session: Session = session_dep,
@@ -1268,7 +1305,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(400)
         target.mine = on == "on"
         session.commit()
-        return RedirectResponse(f"/targets/{target_id}", 303)
+        return RedirectResponse(target_tab(target_id, "settings", "listing", "#listing"), 303)
 
     @app.post("/targets/{target_id}/interval")
     def target_interval(target_id: int, interval_hours: int = Form(...),
@@ -1278,7 +1315,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         target = get_target(session, target_id)
         target.interval_hours = interval(interval_hours)
         session.commit()
-        return RedirectResponse(f"/targets/{target_id}", 303)
+        return RedirectResponse(target_tab(target_id, "settings", "rescans", "#rescans"), 303)
 
     @app.post("/targets/{target_id}/notify")
     def target_notify(
@@ -1307,7 +1344,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         target.notify_clean_updates = choice(clean_updates)
         target.notify_failures = choice(failures)
         session.commit()
-        return RedirectResponse(f"/targets/{target_id}", 303)
+        return RedirectResponse(target_tab(target_id, "settings", "notify", "#notify"), 303)
 
     @app.post("/targets/{target_id}/delete")
     def delete_target(target_id: int, session: Session = session_dep, user: str = user_dep):
@@ -1405,7 +1442,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         chosen = [finding, *(_alike(session, finding) if same_rule else [])]
         suppress_findings([(f, note) for f in chosen], reason, days, user)
         session.commit()
-        return RedirectResponse(f"/targets/{finding.target_id}#findings", 303)
+        return RedirectResponse(target_tab(finding.target_id, "findings"), 303)
 
     def _alike(session: Session, finding: Finding) -> list[Finding]:
         """The target's other open findings from the same scanner and rule."""
@@ -1465,7 +1502,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return response
         suppress_findings([(f, own.get(f.id) or note) for f in found], reason, days, user)
         session.commit()
-        return RedirectResponse(f"/targets/{target.id}#findings", 303)
+        return RedirectResponse(target_tab(target.id, "findings"), 303)
 
     @app.post("/findings/{finding_id}/reopen")
     def reopen(finding_id: int, session: Session = session_dep, user: str = user_dep):
@@ -1554,7 +1591,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         for f in _rule_matches(session, finding, tidy or ""):
             findings.suppress_by_rule(f, rule)
         session.commit()
-        return RedirectResponse(f"/targets/{finding.target_id}#rules", 303)
+        return RedirectResponse(f"/targets/{finding.target_id}?{RULES_TAB}", 303)
 
     @app.post("/rule-suppressions/{rule_id}/remove")
     def remove_rule_suppression(rule_id: int, session: Session = session_dep,
@@ -1579,6 +1616,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         target_id = rule.target_id
         session.delete(rule)
         session.commit()
-        return RedirectResponse(f"/targets/{target_id}#rules", 303)
+        return RedirectResponse(f"/targets/{target_id}?{RULES_TAB}", 303)
 
     return app

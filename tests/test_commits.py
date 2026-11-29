@@ -141,10 +141,14 @@ def test_the_portal_switch(tmp_path):
     auth = ("admin", "pw")
     client.post("/targets", auth=auth, data={"profile": "owned",
                                              "source": "https://git.example/me/app.git"})
-    page = client.get("/targets/1", auth=auth).text
-    assert "Each new commit on the default branch is scanned" in page
-    assert client.post("/targets/1/watch", auth=auth, data={"on": "off"}).status_code == 303
-    assert "New commits aren't scanned" in client.get("/targets/1", auth=auth).text
+    page = client.get("/targets/1?tab=settings", auth=auth).text
+    assert "Scan each new commit on the default branch" in page
+    assert "Each new commit is scanned" in page
+    r = client.post("/targets/1/watch", auth=auth, data={"on": "off"})
+    assert r.status_code == 303
+    assert r.headers["location"] == "/targets/1?tab=settings&saved=commits#commits"
+    page = client.get(r.headers["location"], auth=auth).text
+    assert "New commits aren't scanned" in page and 'class="saved small"' in page
     with db.SessionLocal() as session:
         assert session.get(Target, 1).watch_commits is False
     assert client.post("/targets/1/watch", auth=auth, data={"on": "maybe"}).status_code == 400

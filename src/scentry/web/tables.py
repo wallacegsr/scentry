@@ -70,8 +70,9 @@ class View:
 
 
 # Parameters that are about this one showing of the page, not kept by sorting or searching:
-# a paused refresh, the add-target form shown again after a mistake, and every row ticked.
-ONCE = frozenset({"refresh", "error", "source", "add", "select"})
+# a paused refresh, the add-target form shown again after a mistake, every row ticked, and
+# the note that a setting was saved.
+ONCE = frozenset({"refresh", "error", "source", "add", "select", "saved"})
 
 
 def view(
