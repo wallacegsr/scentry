@@ -20,10 +20,12 @@
 <div class="grid share">
   <section class="card">
     <div class="card-head"><h2>{{ icon("code", 16) }} Markdown</h2>
-      {% if note %}
+      {% if notes %}
       <nav class="segmented" aria-label="The AI explanation">
         <a href="?explain=0" {% if not include %}class="on" aria-current="true"{% endif %}>Without explanation</a>
-        <a href="?explain=1" {% if include %}class="on" aria-current="true"{% endif %}>With {{ note.model|ai_label }}'s explanation</a>
+        {% for n in notes %}
+        <a href="?explain={{ n.slot }}" {% if n is sameas include %}class="on" aria-current="true"{% endif %}>With {{ names[n.slot] }}'s{% if notes|length == 1 %} explanation{% endif %}</a>
+        {% endfor %}
       </nav>
       {% endif %}
     </div>
@@ -34,7 +36,7 @@
           {%- if target.profile == "ha" %} Its advice to you about installing is left out.{% endif %}{% endif %}
         {%- if secret %} The code excerpt is left out: it is the line with the secret.{% endif %}</p>
       <div class="actions">
-        <a class="btn ghost" href="/findings/{{ f.id }}/finding.md?explain={{ 1 if include else 0 }}" download>{{ icon("download", 16) }} Download .md</a>
+        <a class="btn ghost" href="/findings/{{ f.id }}/finding.md?explain={{ include.slot if include else 0 }}" download>{{ icon("download", 16) }} Download .md</a>
       </div>
     </div>
   </section>

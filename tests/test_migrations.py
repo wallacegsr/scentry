@@ -15,6 +15,7 @@ from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from sqlalchemy import inspect, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from scentry import db
@@ -125,3 +126,42 @@ def test_a_score_threshold_becomes_an_exposure_level(engine):
         command.downgrade(cfg, "0013")
         back = dict(conn.execute(text("SELECT name, notify_score_below FROM targets")).all())
     assert back == {"sooner": 90, "worst only": 40, "default": None, "unset": None}
+
+
+def test_each_model_keeps_its_own_answer(engine):
+    """Notes from before there were several models are the first one's; then a finding can
+    have one from each, and going back keeps the first model's."""
+    from alembic import command
+
+    cfg = db._config()
+
+    def note(slot: int | None = None):  # an answer about finding 7 (from that model)
+        if slot is None:
+            return text("INSERT INTO ai_notes (target_id, kind, subject_id, status, "
+                        "requested_at) VALUES (1, 'finding', 7, 'done', CURRENT_TIMESTAMP)")
+        return text("INSERT INTO ai_notes (target_id, kind, subject_id, status, requested_at, "
+                    "slot) VALUES (1, 'finding', 7, 'done', CURRENT_TIMESTAMP, :slot)"
+                    ).bindparams(slot=slot)  # fmt: skip
+
+    with engine.begin() as conn:
+        cfg.attributes["connection"] = conn
+        command.upgrade(cfg, "0015")
+        conn.execute(text("INSERT INTO targets (id, name, profile, source, interval_hours, "
+                          "enabled, created_at, origin, notify_muted, mine, watch_commits) "
+                          "VALUES (1, 'app', 'owned', 'a/b', 168, true, CURRENT_TIMESTAMP, "
+                          "'manual', false, true, true)"))  # fmt: skip
+        conn.execute(note())
+    db.migrate(engine)
+    with engine.begin() as conn:
+        assert conn.execute(text("SELECT slot FROM ai_notes")).scalars().all() == [1]
+        conn.execute(note(2))
+        with pytest.raises(IntegrityError), conn.begin_nested():  # one per model, still
+            conn.execute(note(2))
+    assert _drift(engine) == []
+
+    with engine.begin() as conn:  # and back
+        cfg.attributes["connection"] = conn
+        command.downgrade(cfg, "0015")
+        assert conn.execute(text("SELECT count(*) FROM ai_notes")).scalar() == 1
+        with pytest.raises(IntegrityError), conn.begin_nested():  # one per finding again
+            conn.execute(note())

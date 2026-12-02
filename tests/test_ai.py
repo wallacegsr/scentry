@@ -330,3 +330,127 @@ def test_whose_code_the_question_says_it_is(session):
     assert ai.FINDING_ASK["theirs"] in text and ai.FINDING_ASK["mine"] not in text
     f.target.profile = "ha"  # an add-on is never anyone's own code, whatever it says
     assert ai.kind(f.target) == "ha"
+
+
+def test_each_model_answers_its_own_requests(session, settings):
+    """Up to three models are set up (slots): each takes its own requests, in turn, with
+    its own daily limit, and a finding keeps each one's answer."""
+    f = owned_finding(session)
+    first = ai.request(session, "finding", f.id, f.target_id, "admin")
+    second = ai.request(session, "finding", f.id, f.target_id, "admin", slot=2)
+    assert first.id != second.id and ai.answers(session, "finding", f.id) == [first, second]
+    second_state = ai.state_row(session, 2)
+    second_state.daily_limit = 1
+
+    haiku = provider(FakeClaude({**FINDING_ANSWER, "real": "unlikely"}), "claude-haiku-5-5")
+    assert ai.run_once(session, haiku, settings, slot=2) == "done"
+    assert (second.status, second.model, first.status) == ("done", "claude-haiku-5-5", "queued")
+    assert ai.agreement([first, second]) == ("one", 1)
+    assert ai.run_once(session, provider(FakeClaude(FINDING_ANSWER)), settings) == "done"
+    assert first.result == FINDING_ANSWER
+    assert ai.agreement([first, second]) == ("disagree", 2)
+    second.result = {**FINDING_ANSWER}
+    assert ai.agreement([first, second]) == ("agree", 2)
+    assert ai.notes_for(session, "finding", [f.id]) == {f.id: [first, second]}
+
+    # The second model's limit is used up; the first one's isn't.
+    ai.request(session, "finding", f.id, f.target_id, "admin", slot=2)
+    ai.request(session, "finding", f.id, f.target_id, "admin")
+    assert ai.run_once(session, haiku, settings, slot=2) == "limit"
+    assert ai.run_once(session, provider(FakeClaude(FINDING_ANSWER)), settings) == "done"
+    assert (ai.state_row(session).used, second_state.used) == (2, 1)
+
+
+def test_the_service_sets_up_each_model(session, settings):
+    """At start the service tells the portal which models are on. A model set up only
+    partly is off, and the System tab says why; its key never goes to the database."""
+    both = settings.model_copy(update={"ai_2_provider": "openai", "ai_3_provider": "anthropic",
+                                       "ai_3_model": "claude-haiku-5-5",
+                                       "ai_3_daily_limit": 5})  # fmt: skip
+    assert [(n, p.model) for n, p in ai.start(both)] == [(1, "claude-opus-5-5"),
+                                                        (3, "claude-haiku-5-5")]  # fmt: skip
+    session.expire_all()
+    assert [(m.id, m.model, m.daily_limit) for m in ai.models(session)] == [
+        (1, "claude-opus-5-5", 0), (3, "claude-haiku-5-5", 5)]  # fmt: skip
+    off = session.get(AiState, 2)
+    assert not off.configured
+    assert off.error == "Model 2 is off: SCENTRY_AI_2_PROVIDER=openai needs SCENTRY_AI_2_MODEL"
+    assert "sk-test" not in str([vars(s) for s in session.query(AiState)])
+
+    ai.start(settings)  # taken away again
+    session.expire_all()
+    assert [m.id for m in ai.models(session)] == [1] and session.get(AiState, 2).error is None
+
+
+def test_the_portal_with_several_models(settings):
+    """With more than one model, a menu says which to ask (the last one asked, at first),
+    a tab per model shows each answer, and lists say whether the models agree."""
+    from scentry.web.app import create_app
+
+    client = TestClient(create_app(settings), follow_redirects=False)
+    auth = ("admin", "pw")
+    with db.SessionLocal() as session:
+        f = owned_finding(session)
+        fid, tid, sid = f.id, f.target_id, f.last_seen_scan_id
+        for n, model, kind in ((1, "claude-opus-5-5", "anthropic"),
+                               (2, "gemini-3.8-flash", "openai")):
+            state = ai.state_row(session, n)
+            state.configured, state.model, state.provider, state.seen_at = (
+                True, model, kind, utcnow())  # fmt: skip
+        session.commit()
+
+    page = client.get(f"/findings/{fid}", auth=auth).text
+    assert '<select name="slot" id="ask-model">' in page
+    assert '<option value="1" selected>Claude</option>' in page
+    assert '<option value="2">gemini-3.8-flash</option>' in page
+    assert '<option value="all">All 2 models</option>' in page
+    assert "The model you pick reads this finding" in page
+
+    r = client.post(f"/findings/{fid}/explain", data={"slot": "2"}, auth=auth)
+    assert r.status_code == 303 and r.headers["location"] == f"/findings/{fid}?ai=2#explain"
+    assert r.cookies.get("scentry_ai_model") == "2"
+    page = client.get(f"/findings/{fid}?ai=2", auth=auth).text
+    assert "gemini-3.8-flash is answering" in page and 'http-equiv="refresh"' in page
+    assert '<option value="2" disabled>gemini-3.8-flash (answering)</option>' in page
+    assert '<option value="1" selected>' in page  # the one remembered is busy
+
+    r = client.post(f"/findings/{fid}/explain", data={"slot": "all"}, auth=auth)
+    assert r.headers["location"] == f"/findings/{fid}#explain"
+    assert client.post(f"/findings/{fid}/explain", data={"slot": "3"},
+                       auth=auth).status_code == 409  # fmt: skip
+    page = client.get(f"/findings/{fid}", auth=auth).text
+    assert "Claude and gemini-3.8-flash are answering" in page
+    assert 'class="ask"' not in page  # both are busy
+
+    with db.SessionLocal() as session:
+        for note, real, words in zip(ai.answers(session, "finding", fid), ("likely", "unlikely"),
+                                     ("Claude says real.", "Gemini says harmless."),
+                                     strict=True):  # fmt: skip
+            note.status, note.finished_at = "done", utcnow()
+            note.model = ai.state_row(session, note.slot).model
+            note.result = {**FINDING_ANSWER, "real": real, "summary": words}
+        session.commit()
+    page = client.get(f"/findings/{fid}", auth=auth).text
+    assert "models disagree" in page and 'href="?ai=2#explain"' in page
+    assert "Claude says real." in page and "Gemini says harmless." not in page
+    assert '<span class="v unlikely">probably harmless</span>' in page
+    assert '<option value="all" selected>' in page  # asked last
+    page = client.get(f"/findings/{fid}?ai=2", auth=auth).text
+    assert "Gemini says harmless." in page and "Claude says real." not in page
+    assert "models disagree" in client.get(f"/targets/{tid}?tab=findings", auth=auth).text
+
+    shared = client.get(f"/findings/{fid}/share?explain=2", auth=auth).text
+    assert "With Claude's</a>" in shared and "With gemini-3.8-flash's</a>" in shared
+    assert "Gemini says harmless." in shared and "Claude says real." not in shared
+    assert 'finding.md?explain=2"' in shared
+
+    system = client.get("/system", auth=auth).text
+    assert "<strong>gemini-3.8-flash</strong> · OpenAI-compatible" in system
+    assert "the page asks which model" in system
+
+    # A scan's reviews: a tab per model, on the target's Overview too.
+    client.post(f"/scans/{sid}/review?back=target", data={"slot": "all"}, auth=auth)
+    page = client.get(f"/targets/{tid}", auth=auth).text
+    assert 'href="?ai=1#review"' in page and 'href="?ai=2#review"' in page
+    r = client.post(f"/scans/{sid}/review?back=target", data={"slot": "2"}, auth=auth)
+    assert r.headers["location"] == f"/targets/{tid}?ai=2#review"

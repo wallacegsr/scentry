@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import icon, ai_note, sev, since, when, modal_head %}
+{% from "_macros.html" import icon, ai_answers, ai_pill, sev, since, when, modal_head %}
 {% block title %}{{ f.title }} · {{ target.name }} · Scentry{% endblock %}
 {% block main %}
 <nav class="crumbs">{% for url, label in trail %}<a href="{{ url }}">{{ label }}</a><span class="sep">›</span>{% endfor %}
@@ -84,13 +84,13 @@
   </section>
 </div>
 
-{% if ai_on or note %}
+{% if ai.models or ai.notes %}
 <section class="card" id="explain">
-  <div class="card-head"><h2>{{ icon("spark", 16) }} Explanation</h2></div>
+  <div class="card-head"><h2>{{ icon("spark", 16) }} Explanation</h2>
+    {%- if ai.said and ai.said[0] != "one" %}{{ ai_pill(ai.said) }}{% endif %}</div>
   <div class="card-body">
-    {{ ai_note(note, "/findings/" ~ f.id ~ "/explain", ai_on, ai_limit, "Explain with " ~ ai_name, ai_name) }}
-    {% if ai_on and not note %}<p class="muted small">{{ ai_name }} reads this finding (its message and the short code excerpt) and says
-      what it means here and what to do. Nothing is sent until you ask.</p>{% endif %}
+    {{ ai_answers(ai, "/findings/" ~ f.id ~ "/explain", "Explain", "explain",
+                  "this finding (its message and the short code excerpt) and says what it means here and what to do") }}
   </div>
 </section>
 {% endif %}

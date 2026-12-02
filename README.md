@@ -436,11 +436,25 @@ Which model answers (`SCENTRY_AI_PROVIDER`; `.env.example` has every setting):
 | `ollama` | `SCENTRY_AI_MODEL`, and `SCENTRY_AI_BASE_URL` unless Ollama runs on the Docker host (`http://host.docker.internal:11434`) | Nothing leaves your network. Ollama must listen beyond 127.0.0.1 (`OLLAMA_HOST=0.0.0.0`) and have the model pulled. Its own API is used, so the model is loaded with `SCENTRY_AI_CONTEXT` tokens of context (32768), and material that doesn't fit is refused, never quietly cut. |
 | `openai` | `SCENTRY_AI_MODEL`, `SCENTRY_AI_BASE_URL` (OpenAI's unless set), `SCENTRY_AI_API_KEY` if the server wants one | Any OpenAI-compatible chat API that supports JSON-schema response formats: OpenAI, Gemini, OpenRouter, LM Studio, vLLM, llama.cpp's server. |
 
+**More than one model.** Up to three can be set up at once, for a second opinion: the
+first with the settings above, the others with the same ones numbered,
+`SCENTRY_AI_2_PROVIDER`, `_MODEL`, `_BASE_URL`, `_API_KEY` and `_DAILY_LIMIT` (and
+`SCENTRY_AI_3_…`). A second Claude model without a key of its own uses
+`SCENTRY_ANTHROPIC_API_KEY`. The buttons then become **Explain** and **Review** beside a
+menu of the models, which starts on the one last asked and offers *All models* too.
+Each model answers its own requests, within its own daily limit, so a slow local model
+doesn't hold up the others; asking one again replaces only its answer. A finding keeps
+an answer from each: a tab per model, above the answer shown, says what each one made
+of it (*looks real*, *probably harmless*, *can't tell*), and where they differ the
+finding is marked *models disagree*, on its page and in the target's list of findings.
+That is the one worth reading closely. A scan's reviews get a tab per model too.
+
 Each is given the same instructions and material, no tools, and must answer in a fixed
 JSON shape, which is checked before anything is stored. When the service starts it
 checks what it can without spending anything (for Ollama: that it answers and has the
 model) and shows a problem on the System tab. At most `SCENTRY_AI_DAILY_LIMIT` requests
-a day are sent (50; 0 for no limit); the System tab shows how many have been used. A
+a day are sent to each model (50; 0 for no limit); the System tab shows how many have
+been used. A
 finding's explanation is usually a couple of thousand tokens; a scan's review with many
 findings, more (on Ollama, a long review may need a bigger `SCENTRY_AI_CONTEXT`). A local
 model on a CPU can take minutes: `SCENTRY_AI_TIMEOUT` (600 s) is how long one answer

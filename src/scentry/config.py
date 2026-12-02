@@ -114,6 +114,20 @@ class Settings(BaseSettings):
     ai_context: int = 32768  # ollama: the context size (tokens) to load the model with
     ai_timeout: int = 600  # seconds to wait for one answer
     ai_daily_limit: int = 50  # requests per day (UTC); further ones wait for the next day
+    # Up to two more models, set up the same way (SCENTRY_AI_2_PROVIDER and so on): the
+    # portal then asks which one to explain with, and shows each one's answer. Unused while
+    # its provider is empty. Each has its own daily limit; the context and timeout above
+    # are shared. A Claude slot without a key of its own uses SCENTRY_ANTHROPIC_API_KEY.
+    ai_2_provider: Literal["", "anthropic", "ollama", "openai"] = ""
+    ai_2_model: str = ""
+    ai_2_base_url: str = ""
+    ai_2_api_key: str = ""
+    ai_2_daily_limit: int = 50
+    ai_3_provider: Literal["", "anthropic", "ollama", "openai"] = ""
+    ai_3_model: str = ""
+    ai_3_base_url: str = ""
+    ai_3_api_key: str = ""
+    ai_3_daily_limit: int = 50
 
     # --- the log (System > Log in the portal) ------------------------------------------
     # Each service also keeps its messages in the database, to search in one place. The

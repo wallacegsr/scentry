@@ -161,10 +161,11 @@
 {# The model's explanation of a finding or review of a scan, and the button that asks for
    one. `name`: who answers now. Everything in note.result is model output about text from
    scanned code: shown as text. #}
-{% macro ai_note(note, action, ai_on, ai_limit, label, name="AI") -%}
+{# One model's note: its answer, or where its request stands. #}
+{% macro ai_note(note, name, limited=false, set_up=true) -%}
 {% if note and note.status == "done" and note.result %}{% set r = note.result %}
 <div class="ai">
-  <div class="ai-head"><span class="pill accent">{{ icon("spark", 14) }} {{ note.model|ai_label }}</span>
+  <div class="ai-head"><span class="pill accent">{{ icon("spark", 14) }} {{ name }}</span>
     {% if r.real %}<span class="pill {{ {'likely': 'bad', 'unclear': 'warn', 'unlikely': 'good'}.get(r.real, '') }}">{{ {"likely": "looks real", "unlikely": "probably harmless here", "unclear": "can't tell"}[r.real] }}</span>{% endif %}</div>
   {% if r.summary %}<p>{{ r.summary }}</p>{% endif %}
   {% if r.reason %}<p>{{ r.reason }}</p>{% endif %}
@@ -180,13 +181,55 @@
 </div>
 {% elif note and note.status in ("queued", "running") %}
 <p class="small ai"><span class="pill accent">{{ icon("spark", 14) }} {{ name }}</span>
-  {% if note.status == "running" %}Answering…{% elif ai_limit %}Waiting: today's limit of requests is used up (until midnight UTC).{% else %}Asked {{ when(note.requested_at) }}; the answer appears here.{% endif %}</p>
+  {% if not set_up %}Asked {{ when(note.requested_at) }}, but this model is no longer set up: ask another.{% elif note.status == "running" %}Answering…{% elif limited %}Waiting: today's limit of requests is used up (until midnight UTC).{% else %}Asked {{ when(note.requested_at) }}; the answer appears here.{% endif %}</p>
 {% elif note and note.status == "error" %}
 <p class="small error-text">{{ name }} couldn't answer: {{ note.error }}</p>
 {% endif %}
-{% if ai_on and not (note and note.status in ("queued", "running")) %}
-<form method="post" action="{{ action }}"><button class="btn{{ ' ghost' if note }}">{{ icon("spark", 16) }} {{ label if not note else "Ask again" }}</button></form>
+{%- endmacro %}
+
+{# What the models said about a finding or a scan (`a`: app.Answers), and asking one:
+   a tab per model that answered, the one picked in full, then a menu of the models set
+   up (a button alone when there is one). #}
+{% macro ai_answers(a, action, verb, anchor, about) -%}
+{% if a.notes|length > 1 %}
+<nav class="segmented answers" aria-label="Each model's answer">
+  {% for n in a.notes %}
+  <a href="?ai={{ n.slot }}#{{ anchor }}"{% if n is sameas a.shown %} class="on" aria-current="true"{% endif %}>{{ a.names[n.slot] }}
+    {%- if n.status == "done" and n.result and n.result.real %} <span class="v {{ n.result.real }}">{{ {"likely": "looks real", "unlikely": "probably harmless", "unclear": "can't tell"}[n.result.real] }}</span>
+    {%- elif n.status in ("queued", "running") and n.slot in a.set_up %} <span class="v">answering…</span>
+    {%- elif n.status == "error" %} <span class="v unclear">couldn't answer</span>{% endif %}</a>
+  {% endfor %}
+</nav>
 {% endif %}
+{% if a.shown %}{{ ai_note(a.shown, a.names[a.shown.slot], a.shown.slot in a.limited, a.shown.slot in a.set_up) }}{% endif %}
+{% if a.pick %}
+<form method="post" action="{{ action }}" class="ask">
+  {% if a.models|length > 1 %}
+  <label class="sr-only" for="ask-model">Model</label>
+  <select name="slot" id="ask-model">
+    {% for m in a.models %}{% set busy = a.notes|selectattr("slot", "equalto", m.id)|selectattr("status", "in", ["queued", "running"])|list %}
+    <option value="{{ m.id }}"{% if a.pick == m.id|string %} selected{% endif %}{% if busy %} disabled{% endif %}>{{ a.model_names[m.id] }}
+      {%- if busy %} (answering){% elif m.id in a.limited %} (today's limit used up){% endif %}</option>
+    {% endfor %}
+    <option value="all"{% if a.pick == "all" %} selected{% endif %}>All {{ a.models|length }} models</option>
+  </select>
+  <button class="btn{{ ' ghost' if a.notes }}">{{ icon("spark", 16) }} {{ verb }}</button>
+  {% else %}{% set m = a.models[0] %}
+  <button class="btn{{ ' ghost' if a.notes }}">{{ icon("spark", 16) }} {{ "Ask again" if a.notes|selectattr("slot", "equalto", m.id)|list else verb ~ " with " ~ a.model_names[m.id] }}</button>
+  {% endif %}
+</form>
+{% endif %}
+{% if a.models and not a.notes %}<p class="muted small">{{ a.who }} reads {{ about }}. Nothing is sent
+  until you ask.</p>
+{% elif a.models|length > 1 and a.pick %}<p class="muted small">Asking a model again replaces its answer.</p>{% endif %}
+{%- endmacro %}
+
+{# A finding's answers in a list: explained, several models agreeing, or not.
+   `s`: ai.agreement(). #}
+{% macro ai_pill(s) -%}
+{% if s[0] == "disagree" %}<span class="pill warn" title="The models that explained it don't agree whether it is real">{{ icon("spark", 12) }} models disagree</span>
+{%- elif s[0] == "agree" %}<span class="pill accent">{{ icon("spark", 12) }} {{ s[1] }} models agree</span>
+{%- else %}<span class="pill accent">{{ icon("spark", 12) }} explained</span>{% endif %}
 {%- endmacro %}
 
 {# The Export button in a page's header, and the pop-up it opens: what this page shows,

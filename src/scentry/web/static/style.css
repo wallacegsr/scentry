@@ -174,6 +174,10 @@ main.wrap { padding-top: 24px; padding-bottom: 56px; }
 .grid.three { grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); }
 .grid.two { grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); }
 .grid > .card { margin-bottom: 0; }
+/* A grid's cards are as tall as their row; each one's foot (its links or buttons) sits at
+   the bottom, level with its neighbours'. */
+.grid > .card { display: flex; flex-direction: column; }
+.grid > .card > .card-foot { margin-top: auto; }
 
 /* A tab's summary on the overview: the whole card is the link. */
 .stat-card { display: flex; flex-direction: column; gap: 12px; padding: 18px; color: var(--text);
@@ -623,3 +627,18 @@ ul.bugs { display: grid; gap: 4px; }
 
 /* A form of a few fields on a page of its own (the password). */
 form.slim { max-width: 34rem; }
+
+/* --- Several models' answers ------------------------------------------------------ */
+/* A tab per model that answered, with what it said, above the one picked. */
+.segmented.answers { display: flex; flex-wrap: wrap; width: fit-content; max-width: 100%; margin: 0 0 12px; }
+.answers .v { margin-left: 6px; font-size: 0.75rem; font-weight: 600; color: var(--muted); white-space: nowrap; }
+.answers .v::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 5px;
+  border-radius: 50%; background: currentColor; vertical-align: 1px; }
+.answers .v.likely { color: var(--danger); }
+.answers .v.unlikely { color: var(--good); }
+.answers .v.unclear { color: var(--warn); }
+form.ask { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+form.ask select { min-width: 0; padding: 6px 10px; }
+ul.models { list-style: none; padding: 0; margin: 0 0 8px; display: grid; gap: 6px; }
+ul.models li { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; }
+ul.models .error-text { flex-basis: 100%; }

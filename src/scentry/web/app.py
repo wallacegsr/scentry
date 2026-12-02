@@ -52,6 +52,7 @@ from scentry.models import (
     PROFILES,
     SEVERITIES,
     SEVERITY_RANK,
+    AiNote,
     AiState,
     CatalogItem,
     Finding,
@@ -159,6 +160,76 @@ def _graded(scans: list[Scan], version: str | None) -> Scan | None:
         if scan.status == "done" and scan.verdict and (version is None or scan.ref == version):
             return scan
     return None
+
+
+AI_COOKIE = "scentry_ai_model"  # the model last asked, when there are several
+
+
+@dataclass
+class Answers:
+    """What the models said about one finding or scan, and asking one of them: what the
+    Explanation and Review cards show."""
+
+    notes: list[AiNote]  # each model's (slot's), in slot order
+    shown: AiNote | None  # the one shown in full
+    names: dict[int, str]  # who wrote each note, by slot
+    models: list[AiState]  # the models that can be asked
+    model_names: dict[int, str]  # by slot
+    pick: str  # the menu's choice to start on: a slot, "all", or "" when all are busy
+    limited: set[int]  # models whose requests for today are used up
+    said: tuple[str, int] | None  # whether the models agree (findings only)
+
+    @property
+    def set_up(self) -> set[int]:
+        return {m.id for m in self.models}
+
+    @property
+    def busy(self) -> list[AiNote]:
+        """Requests waiting for a model that will answer them."""
+        return [n for n in self.notes if n.status in ai.PENDING and n.slot in self.set_up]
+
+    @property
+    def who(self) -> str:
+        """Who reads it, as the card's introduction says."""
+        if len(self.models) == 1:
+            return self.model_names[self.models[0].id]
+        return "The model you pick"
+
+
+def ai_answers(request: Request, session: Session, kind: str, subject_id: int | None,
+               now: datetime.datetime) -> Answers:  # fmt: skip
+    """Every model's note about a finding or a scan, which to show (?ai=<slot>, else the
+    first answer), and the menu of models to ask: it starts on the one last asked."""
+    notes = ai.answers(session, kind, subject_id) if subject_id is not None else []
+    models = ai.models(session)
+    states = {m.id: m for m in models}
+
+    def wrote(n: AiNote) -> tuple[str | None, str | None]:
+        st = states.get(n.slot)
+        if n.status == "done" or st is None:
+            return n.model, None
+        return st.model, st.provider
+
+    asked = request.query_params.get("ai", "")
+    shown = (next((n for n in notes if str(n.slot) == asked), None)
+             or next((n for n in notes if n.status == "done"), None)
+             or (notes[0] if notes else None))  # fmt: skip
+    busy = {n.slot for n in notes if n.status in ai.PENDING}
+    free = [str(m.id) for m in models if m.id not in busy]
+    saved = request.cookies.get(AI_COOKIE, "")
+    pick = saved if saved in free or (saved == "all" and len(models) > 1 and free) else (
+        free[0] if free else "")  # fmt: skip
+    return Answers(notes, shown, ai_providers.names({n.slot: wrote(n) for n in notes}), models,
+                   ai_providers.names({m.id: (m.model, m.provider) for m in models}), pick,
+                   {m.id for m in models if ai.limit_reached(m, now)},
+                   ai.agreement(notes) if kind == "finding" else None)  # fmt: skip
+
+
+def answering(names: list[str]) -> str:
+    """The refresh notice while models answer: "Claude and qwen3.5:9b are answering"."""
+    names = list(dict.fromkeys(names)) or ["AI"]
+    who = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+    return f"{who} {'is' if len(names) == 1 else 'are'} answering"
 
 
 REFRESH_SECONDS = 10
@@ -577,14 +648,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         each is "ok", "bad" (needs looking at) or "off" (not set up)."""
         sync = session.get(HassSync, 1)
         notifier = session.get(NotifyState, 1)
-        ai_state = session.get(AiState, 1)
+        ai_models = ai.models(session)
         notifier_gone = bool(
             notifier and notifier.services
             and (notifier.seen_at is None or now - notifier.seen_at > notify.HEARTBEAT)
         )  # fmt: skip
-        ai_gone = bool(ai_state and ai_state.configured and (
-            ai_state.seen_at is None or now - ai_state.seen_at > ai.HEARTBEAT))  # fmt: skip
-        ai_limit = ai.limit_reached(ai_state, now)
+        ai_gone = {m.id for m in ai_models
+                   if m.seen_at is None or now - m.seen_at > ai.HEARTBEAT}  # fmt: skip
+        ai_limit = {m.id for m in ai_models if ai.limit_reached(m, now)}
         if sync is None:
             hass = ("off", "not connected")
         elif sync.error:
@@ -598,12 +669,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     if notifier.error else "a URL is unreadable")  # fmt: skip
         else:
             mail = ("ok", f"{notifier.services} service{'s' if notifier.services != 1 else ''}")
-        if not ai_state or not ai_state.configured:
+        if not ai_models:
             model = ("off", "off")
-        elif ai_gone or ai_state.error:
+        elif ai_gone or any(m.error for m in ai_models):
             model = ("bad", "not running" if ai_gone else "has a problem")
+        elif len(ai_models) > 1:
+            model = ("ok", f"{len(ai_models)} models")
         else:
-            model = ("ok", "today's limit used up" if ai_limit else ai_state.model)
+            model = ("ok", "today's limit used up" if ai_limit else ai_models[0].model)
         waiting = session.execute(
             select(func.count(), func.max(Scan.not_before))
             .where(Scan.status == "queued", Scan.not_before > now)
@@ -612,18 +685,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if waiting[0]:
             chips.append(("GitHub", "bad", "API limit used up"))
         return {"sync": sync, "notifier": notifier, "notifier_gone": notifier_gone,
-                "ai_state": ai_state, "ai_gone": ai_gone, "ai_limit": ai_limit,
-                "ai_name": ai_name(ai_state),
+                "ai_models": ai_models, "ai_gone": ai_gone, "ai_limit": ai_limit,
+                "ai_off": session.scalars(select(AiState).where(
+                    AiState.id > 1, ~AiState.configured, AiState.error.is_not(None))).all(),
                 "waiting": waiting, "chips": chips}  # fmt: skip
-
-    def ai_name(state: AiState | None) -> str:
-        """Who answers explanations, as the pages name it: Claude, or the model's name."""
-        if state is None or not state.configured:
-            return "AI"
-        return ai_providers.label(state.model, state.provider)
-
-    def answering(session: Session) -> str:
-        return f"{ai_name(session.get(AiState, 1))} is answering"
 
     def page(request: Request, session: Session, name: str, **context):
         """A page with the tab bar: each tab's count, and whether a service needs a look."""
@@ -632,7 +697,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         for target in session.scalars(select(Target)):
             counts[category(target)] += 1
         state = context.get("state") or services(session, now)
-        context.setdefault("ai_name", state["ai_name"])
         context.setdefault("tab", None)
         group_counts = {name: sum(counts.get(key, 0) for key, _ in g.lists)
                         for name, g in GROUPS.items()}  # fmt: skip
@@ -1118,14 +1182,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # The page's tabs. Each shows one part, so none is buried under another's rows.
         panes = [p for p in PANES if p != "app" or app_info]
         pane = pane if pane in panes else "overview"
-        # Only the Findings tab shows what the AI said about each finding.
+        # Only the Findings tab shows what the models said about each finding.
         notes = (ai.notes_for(session, "finding", (f.id for f in found))
                  if pane == "findings" else {})  # fmt: skip
         latest =next((s for s in target.scans if s.status == "done"), None)
-        # The AI's review of the scan the page is graded by: here, not only on its page.
+        # The models' reviews of the scan the page is graded by: here, not only on its page.
         reviewed = graded or latest
-        review = ai.note_for(session, "scan", reviewed.id) if reviewed else None
-        asking = any(n.status in ai.PENDING for n in (*notes.values(), review) if n)
+        review = ai_answers(request, session, "scan", reviewed.id if reviewed else None, now)
+        busy = [review.model_names.get(n.slot, "AI") for ns in notes.values() for n in ns
+                if n.status in ai.PENDING and n.slot in review.set_up]  # fmt: skip
+        busy += [review.names[n.slot] for n in review.busy]
+        asking = bool(busy)
         table = view(params, found, anchor="findings", default="severity",
                      sorts={"severity": lambda f: (f.same_as is not None,
                                                    SEVERITY_RANK.get(f.severity, 9)),
@@ -1171,25 +1238,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     pane=pane, panes=panes, saved=params.get("saved"),
                     look=look, looks=look_links(request, "findings"), said=said,
                     rule_groups=by_rule(table.rows) if on_findings and look == "rules" else [],
-                    done_notes={i for i, n in notes.items() if n.status == "done"},
+                    ai_said={i: a for i, ns in notes.items() if (a := ai.agreement(ns))},
                     reviewed=reviewed, review=review,
-                    ai_limit=ai.limit_reached(session.get(AiState, 1), now),
                     app=app_info, app_scan=shown,
                     picking=status == "open", ticked=params.get("select") == "all",
                     tick_all=f"?{urlencode([*unticked, ('select', 'all')])}#findings",
                     untick=f"?{urlencode(unticked)}#findings",
                     problems=problems, problems_shown=PROBLEMS_SHOWN,
                     all_problems=f"?{urlencode([*keep, ('problems', 'all')])}#grade",
-                    why_table=why_table, scans=scans, counts=counts, notes=notes,
+                    why_table=why_table, scans=scans, counts=counts,
                     rules={r.id: r for r in target.rule_suppressions}, covered=covered,
-                    ai_on=ai.enabled(session),
                     notifier=notifier, defaults=(notifier.defaults if notifier else None) or {},
                     severities=SEVERITIES[:-1], status=status, progress=live, why=why,
                     deducted=sum(i.deduction for i in why or []),
                     latest=latest, graded=graded,
                     refresh=bool(live or asking) and refresh != "0",
                     paused=bool(live or asking) and refresh == "0",
-                    refresh_what=None if live else answering(session),
+                    refresh_what=None if live else answering(busy),
                     refresh_seconds=REFRESH_SECONDS, here=f"?{here}" if here else "?",
                     user=user)  # fmt: skip
         return remember_look(response, request, "findings", look) if asked else response
@@ -1203,22 +1268,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if finding is None:
             raise HTTPException(404)
         now = utcnow()
-        note = ai.note_for(session, "finding", finding.id)
-        asking = bool(note and note.status in ai.PENDING)
+        answers = ai_answers(request, session, "finding", finding.id, now)
+        asking = bool(answers.busy)
         alike = len(_alike(session, finding)) if finding.status == "open" else 0
         seen_in = (session.get(Scan, finding.last_seen_scan_id)
                    if finding.last_seen_scan_id else None)  # fmt: skip
         by_rule = (session.get(RuleSuppression, finding.rule_suppression_id)
                    if finding.rule_suppression_id else None)  # fmt: skip
         return page(request, session, "finding.html", tab=category(finding.target),
-                    f=finding, target=finding.target, note=note, alike=alike, by_rule=by_rule,
+                    f=finding, target=finding.target, ai=answers, alike=alike, by_rule=by_rule,
                     twin=session.get(Finding, finding.same_as) if finding.same_as else None,
                     seen_in=seen_in, **explained(finding, seen_in, now),
-                    ai_on=ai.enabled(session),
-                    ai_limit=ai.limit_reached(session.get(AiState, 1), now),
                     refresh=asking and refresh != "0", paused=asking and refresh == "0",
-                    refresh_what=answering(session), refresh_seconds=REFRESH_SECONDS,
-                    here="?", now=now, user=user)  # fmt: skip
+                    refresh_what=answering([answers.names[n.slot] for n in answers.busy]),
+                    refresh_seconds=REFRESH_SECONDS, now=now, user=user,
+                    here=f"?ai={answers.shown.slot}" if answers.shown else "?")  # fmt: skip
 
     def explained(finding: Finding, seen_in: Scan | None, now: datetime.datetime) -> dict:
         """A finding in plain words, beyond its scanner's message: what Barkley's panel says
@@ -1238,18 +1302,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "about": (finding.details or {}).get("about"), "doc": doc}
 
     def shared(session: Session, finding_id: int, explain: str) -> dict:
-        """A finding as Markdown, with its AI explanation if one was asked for and there
-        is one."""
+        """A finding as Markdown, with a model's explanation if one was asked for
+        (explain=<slot>; 1 is the first model's) and there is one."""
         finding = session.get(Finding, finding_id)
         if finding is None:
             raise HTTPException(404)
-        note = ai.note_for(session, "finding", finding.id)
-        if not (note and note.status == "done" and note.result):
-            note = None
-        include = note is not None and explain == "1"
+        notes = [n for n in ai.answers(session, "finding", finding.id)
+                 if n.status == "done" and n.result]  # fmt: skip
+        include = next((n for n in notes if str(n.slot) == explain), None)
         scan = session.get(Scan, finding.last_seen_scan_id) if finding.last_seen_scan_id else None
-        body = export.finding_markdown(finding, scan, note if include else None)
-        return {"f": finding, "target": finding.target, "note": note, "include": include,
+        body = export.finding_markdown(finding, scan, include)
+        return {"f": finding, "target": finding.target, "notes": notes, "include": include,
+                "names": ai_providers.names({n.slot: (n.model, None) for n in notes}),
                 "body": body, "secret": finding.scanner in export.SECRET_SCANNERS}  # fmt: skip
 
     @app.get("/findings/{finding_id}/share")
@@ -1362,8 +1426,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(404)
         now = utcnow()
         live = progress(session, [scan], now)
-        note = ai.note_for(session, "scan", scan.id)
-        asking = bool(note and note.status in ai.PENDING)
+        answers = ai_answers(request, session, "scan", scan.id, now)
+        asking = bool(answers.busy)
         later = session.scalars(select(Scan).where(Scan.recheck_of == scan.id)
                                 .order_by(Scan.id)).all()  # fmt: skip
         order = ("error", "skipped", "timeout", "ok", "not_applicable")
@@ -1378,14 +1442,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     target=scan.target, progress=live, runs=runs,
                     base=session.get(Scan, scan.diff_from) if scan.diff_from else None,
                     rechecked=session.get(Scan, scan.recheck_of) if scan.recheck_of else None,
-                    later=later, groups=DIFF_GROUPS, note=note, ai_on=ai.enabled(session),
+                    later=later, groups=DIFF_GROUPS, ai=answers,
                     app=app_parts(scan if scan.status == "done" else None, scan.target.name),
-                    ai_limit=ai.limit_reached(session.get(AiState, 1), now),
                     refresh=bool(live or asking) and refresh != "0",
                     paused=bool(live or asking) and refresh == "0",
-                    refresh_what=None if live else answering(session),
-                    refresh_seconds=REFRESH_SECONDS, here="?", now=now,
-                    user=user)  # fmt: skip
+                    refresh_what=None if live else answering(
+                        [answers.names[n.slot] for n in answers.busy]),
+                    refresh_seconds=REFRESH_SECONDS, now=now, user=user,
+                    here=f"?ai={answers.shown.slot}" if answers.shown else "?")  # fmt: skip
 
     @app.post("/scans/{scan_id}/recheck")
     def recheck_now(scan_id: int, session: Session = session_dep, user: str = user_dep):
@@ -1397,31 +1461,52 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         session.commit()
         return RedirectResponse(f"/scans/{scan_id}", 303)
 
+    def ask(request: Request, session: Session, kind: str, subject_id: int, target_id: int,
+            user: str, slot: str, back: str) -> Response:  # fmt: skip
+        """Ask the model picked (a slot, "all" of them, or "" for the only one) and go back
+        to `back` (a path and an anchor), showing its answer. The pick is remembered."""
+        models = [m.id for m in ai.models(session)]
+        if not models:
+            raise HTTPException(409, "AI explanations are off.")
+        if slot == "all":
+            chosen = models
+        elif not slot:
+            chosen = models[:1]
+        elif slot.isdigit() and int(slot) in models:
+            chosen = [int(slot)]
+        else:
+            raise HTTPException(409, "That model isn't set up.")
+        for n in chosen:
+            ai.request(session, kind, subject_id, target_id, user, n)
+        path, _, anchor = back.partition("#")
+        if len(chosen) == 1 and len(models) > 1:
+            path += f"?ai={chosen[0]}"
+        response = RedirectResponse(f"{path}#{anchor}", 303)
+        if slot:
+            response.set_cookie(AI_COOKIE, slot, max_age=365 * 86400, path="/", samesite="lax",
+                                httponly=True, secure=request.url.scheme == "https")
+        return response
+
     @app.post("/scans/{scan_id}/review")
-    def review_scan(scan_id: int, back: str = "", session: Session = session_dep,
-                    user: str = user_dep):  # fmt: skip
-        """Ask the model to review this scan's result (the ai service answers). back=target:
+    def review_scan(request: Request, scan_id: int, back: str = "", slot: str = Form(""),
+                    session: Session = session_dep, user: str = user_dep):  # fmt: skip
+        """Ask a model to review this scan's result (the ai service answers). back=target:
         asked on the target's page, which shows the answer too."""
         scan = session.get(Scan, scan_id)
         if scan is None or scan.status != "done":
             raise HTTPException(404)
-        if not ai.enabled(session):
-            raise HTTPException(409, "AI explanations are off.")
-        ai.request(session, "scan", scan.id, scan.target_id, user)
-        if back == "target":
-            return RedirectResponse(f"/targets/{scan.target_id}#review", 303)
-        return RedirectResponse(f"/scans/{scan_id}#review", 303)
+        to = f"/targets/{scan.target_id}#review" if back == "target" else f"/scans/{scan_id}#review"
+        return ask(request, session, "scan", scan.id, scan.target_id, user, slot, to)
 
     @app.post("/findings/{finding_id}/explain")
-    def explain_finding(finding_id: int, session: Session = session_dep, user: str = user_dep):
-        """Ask the model to explain this finding (the ai service answers)."""
+    def explain_finding(request: Request, finding_id: int, slot: str = Form(""),
+                        session: Session = session_dep, user: str = user_dep):  # fmt: skip
+        """Ask a model to explain this finding (the ai service answers)."""
         finding = session.get(Finding, finding_id)
         if finding is None:
             raise HTTPException(404)
-        if not ai.enabled(session):
-            raise HTTPException(409, "AI explanations are off.")
-        ai.request(session, "finding", finding.id, finding.target_id, user)
-        return RedirectResponse(f"/findings/{finding.id}#explain", 303)
+        return ask(request, session, "finding", finding.id, finding.target_id, user, slot,
+                   f"/findings/{finding.id}#explain")
 
     @app.post("/findings/{finding_id}/suppress")
     def suppress(

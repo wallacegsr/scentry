@@ -72,6 +72,46 @@ def test_which_provider_the_settings_choose():
     assert ai_providers.label("qwen3:4b", "ollama") == "qwen3:4b"
 
 
+def test_more_models_are_set_up_the_same_way():
+    """SCENTRY_AI_2_* and SCENTRY_AI_3_* set up more models: unused without a provider,
+    each with its own key and limit, and messages name their own variables."""
+    p, off = ai_providers.make(settings(anthropic_api_key="sk-x"), 2)
+    assert p is None and off == "no SCENTRY_AI_2_PROVIDER"
+    p, off = ai_providers.make(settings(ai_2_provider="openai"), 2)
+    assert p is None and off == "SCENTRY_AI_2_PROVIDER=openai needs SCENTRY_AI_2_MODEL"
+    p, off = ai_providers.make(settings(ai_3_provider="ollama", ai_3_model="m",
+                                        ai_3_base_url="ftp://x"), 3)  # fmt: skip
+    assert p is None and off == "SCENTRY_AI_3_BASE_URL isn't an http(s) address"
+
+    both = settings(ai_api_key="first", ai_2_provider="openai", ai_2_model="gemini-3.8-flash",
+                    ai_2_base_url="https://gemini.example/v1beta/openai", ai_2_api_key="second",
+                    ai_2_daily_limit=10)  # fmt: skip
+    p, _ = ai_providers.make(both, 2)
+    assert (p.model, p.url, p.headers) == ("gemini-3.8-flash",
+                                           "https://gemini.example/v1beta/openai",
+                                           {"Authorization": "Bearer second"})  # fmt: skip
+    assert ai_providers.Slot.of(both, 2).daily_limit == 10
+    p.http = lambda *a, **k: Reply(401, None)
+    assert p.check() == "The server refused the API key (SCENTRY_AI_2_API_KEY)"
+
+    # Another Claude model takes its own key, else the first one's.
+    claude = settings(anthropic_api_key="sk-x", ai_2_provider="anthropic",
+                      ai_2_model="claude-haiku-5-5")  # fmt: skip
+    assert ai_providers.Slot.of(claude, 2).key_var == "SCENTRY_ANTHROPIC_API_KEY"
+    own = ai_providers.Slot.of(claude.model_copy(update={"ai_2_api_key": "sk-y"}), 2)
+    assert (own.key, own.key_var) == ("sk-y", "SCENTRY_AI_2_API_KEY")
+    p, _ = ai_providers.make(claude, 2, client=object())
+    assert (p.name, p.model) == ("anthropic", "claude-haiku-5-5")
+
+
+def test_what_the_portal_calls_several_models():
+    assert ai_providers.names({1: ("claude-opus-5-5", "anthropic"), 2: ("qwen3.5:9b", None),
+                               3: ("claude-haiku-5-5", None)}) == {
+        1: "claude-opus-5-5", 2: "qwen3.5:9b", 3: "claude-haiku-5-5"}  # both would be Claude
+    assert ai_providers.names({1: ("claude-opus-5-5", None), 2: ("gemini-3.8-flash", None)}) \
+        == {1: "Claude", 2: "gemini-3.8-flash"}
+
+
 def test_ollama_asks_with_the_schema_and_refuses_to_cut_the_material():
     http = FakeHttp(ollama_ok('{"summary": "User input reaches a shell.", "real": "likely", '
                               '"reason": "It goes to os.system.", "fix": "Use a list."}'))
@@ -149,6 +189,12 @@ def test_openai_compatible():
 
     listing = Reply(200, {"data": [{"id": "gpt-x"}]})
     assert OpenAICompatible("http://lm/v1", "gpt-x", "", FakeHttp(listing)).check() is None
+    gemini = Reply(200, {"data": [{"id": "models/gemini-3.8-flash"}, {"id": None}, "x"]})
+    for model in ("gemini-3.8-flash", "models/gemini-3.8-flash"):
+        assert OpenAICompatible("http://g/v1beta/openai", model, "",
+                                FakeHttp(gemini)).check() is None  # fmt: skip
+    assert "doesn't list" in OpenAICompatible("http://g/v1beta/openai", "gemini-9", "",
+                                              FakeHttp(gemini)).check()  # fmt: skip
     assert "doesn't list" in OpenAICompatible("http://lm/v1", "other", "",
                                               FakeHttp(listing)).check()  # fmt: skip
     # Not every server lists its models: that's no reason to complain.
@@ -220,7 +266,7 @@ def test_the_portal_names_the_model(tmp_path):
     page = client.get("/findings/1", auth=auth).text
     assert "Explain with qwen3:4b" in page and "Claude" not in page
     system = client.get("/system", auth=auth).text
-    assert "qwen3:4b · Ollama" in system and "easier to mislead" in system
+    assert "<strong>qwen3:4b</strong> · Ollama" in system and "easier to mislead" in system
     client.post("/findings/1/explain", auth=auth)
     assert "qwen3:4b is answering" in client.get("/findings/1", auth=auth).text
 
@@ -233,7 +279,7 @@ def test_ollama_for_real():
     assert p.check() is None
     text = ("<material>\nFinding: [high] Shell injection\nLocation: app.py:3\n"
             "Evidence (from the scanned code):\nos.system('ping ' + request.args['host'])\n"
-            "</material>\n\n" + ai.FINDING_ASK["owned"] + "\n" + ai.FINDING_FIELDS)
+            "</material>\n\n" + ai.FINDING_ASK["mine"] + "\n" + ai.FINDING_FIELDS)
     answer = p.ask(ai.SYSTEM, text, ai.FINDING_SCHEMA)
     assert answer.result["real"] in ("likely", "unlikely", "unclear") and answer.output_tokens
     # More than fits, but not by Scentry's estimate (emoji are several tokens each):

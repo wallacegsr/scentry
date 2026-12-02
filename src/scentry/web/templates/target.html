@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import icon, ai_note, choice, result, sev, since, when, th, search, modal_head, export_button, export_dialog, look_switch, sort_by %}
+{% from "_macros.html" import icon, ai_answers, ai_pill, choice, result, sev, since, when, th, search, modal_head, export_button, export_dialog, look_switch, sort_by %}
 {% from "_app.html" import sections, popularity %}
 {% block title %}{{ target.name }} · Scentry{% endblock %}
 {% block main %}
@@ -74,14 +74,13 @@
 </section>
 {% endif %}
 
-{% if reviewed and (ai_on or review) %}
+{% if reviewed and (review.models or review.notes) %}
 <section class="card" id="review">
   <div class="card-head"><h2>{{ icon("spark", 16) }} Review</h2>
     <span class="muted small">of <a href="/scans/{{ reviewed.id }}">scan {{ reviewed.id }}</a>{% if reviewed.ref %}, {{ reviewed.ref }}{% endif %}{% if reviewed.finished_at %}, {{ since(reviewed.finished_at, now) }}{% endif %}</span></div>
   <div class="card-body">
-    {{ ai_note(review, "/scans/" ~ reviewed.id ~ "/review?back=target", ai_on, ai_limit, "Review with " ~ ai_name, ai_name) }}
-    {% if ai_on and not review %}<p class="muted small">{{ ai_name }} reads what the scanners recorded about this scan (findings,
-      messages and the short code excerpts kept with them) and says what matters most. Nothing is sent until you ask.</p>{% endif %}
+    {{ ai_answers(review, "/scans/" ~ reviewed.id ~ "/review?back=target", "Review", "review",
+                  "what the scanners recorded about this scan (findings, messages and the short code excerpts kept with them) and says what matters most") }}
   </div>
 </section>
 {% endif %}
@@ -182,13 +181,15 @@
   {% set open_all = table.rows|length <= 12 %}
   <ul class="rule-groups">
     {% for g in rule_groups %}{% set n = g.rows|length %}{% set r = said.get(g.rows[0].id) %}
-    {% set explained = g.rows|selectattr("id", "in", done_notes)|list|length %}
+    {% set n_said = namespace(explained=0, disagree=0) %}{% for f in g.rows if ai_said.get(f.id) %}
+      {%- set n_said.explained = n_said.explained + 1 %}{% if ai_said[f.id][0] == "disagree" %}{% set n_said.disagree = n_said.disagree + 1 %}{% endif %}{% endfor %}
     <li><details class="rule-group"{% if open_all %} open{% endif %}>
       <summary>
         <span class="rg-head">{{ sev(g.severity) }}<span class="name">{{ r.title if r else g.title }}</span>
           <span class="rg-count">{{ n }} {{ "place" if n == 1 else "places" }}</span></span>
         <span class="sub">{{ g.scanner }}: {{ g.rule_id }}
-          {%- if explained %} · <span class="pill accent">{{ icon("spark", 12) }} {{ explained }} explained</span>{% endif %}</span>
+          {%- if n_said.explained %} · <span class="pill accent">{{ icon("spark", 12) }} {{ n_said.explained }} explained</span>{% endif %}
+          {%- if n_said.disagree %} <span class="pill warn">{{ n_said.disagree }} disputed</span>{% endif %}</span>
       </summary>
       <div class="rg-body">
         {% if g.rows[0].message %}<p class="small fc-text">{{ g.rows[0].message|truncate(220) }}</p>{% endif %}
@@ -200,7 +201,7 @@
               aria-label="Tick {{ f.title }}{% if f.file %} in {{ f.file }}{% endif %}" {% if ticked %}checked{% endif %}>{% endif %}
             <a class="mono small" href="/findings/{{ f.id }}">{% if f.file %}{{ f.file }}{% if f.line %}:{{ f.line }}{% endif %}{% else %}the finding{% endif %}</a>
             {% if f.same_as is not none %}<span class="pill">same vulnerability</span>{% endif %}
-            {% if f.id in done_notes %}<span class="pill accent">{{ icon("spark", 12) }} explained</span>{% endif %}
+            {% if ai_said.get(f.id) %}{{ ai_pill(ai_said[f.id]) }}{% endif %}
             {% if f.status == "suppressed" %}<span class="sub">{{ (f.suppression_reason or "")|replace("_", " ")|capitalize }}: {{ f.suppression_note }}
               {%- if rules.get(f.rule_suppression_id) %} · the rule, in <span class="mono">{{ rules[f.rule_suppression_id].pattern }}</span>{% endif %}</span>{% endif %}
           </li>
@@ -225,7 +226,7 @@
         {{ sev(f.severity) }}
         {% if r and r.chip %}<span class="tag">{{ r.chip }}</span>{% endif %}
         {% if f.same_as is not none %}<span class="pill">same vulnerability</span>{% endif %}
-        {% if notes.get(f.id) and notes[f.id].status == "done" %}<span class="pill accent">{{ icon("spark", 12) }} explained</span>{% endif %}
+        {% if ai_said.get(f.id) %}{{ ai_pill(ai_said[f.id]) }}{% endif %}
       </div>
       <a class="row-link name" href="/findings/{{ f.id }}">{{ r.title if r else f.title }}</a>
       <div class="sub">{% if r %}{{ f.title }} · {% endif %}{{ f.scanner }}: {{ f.rule_id }}</div>
@@ -261,7 +262,7 @@
         <td><a class="row-link name" href="/findings/{{ f.id }}">{{ f.title }}</a>
           <div class="sub">{{ f.rule_id }}
             {%- if f.same_as is not none %} · <span class="pill">same vulnerability</span>{% endif %}
-            {%- if notes.get(f.id) and notes[f.id].status == "done" %} · <span class="pill accent">{{ icon("spark", 12) }} explained</span>{% endif %}
+            {%- if ai_said.get(f.id) %} · {{ ai_pill(ai_said[f.id]) }}{% endif %}
             {%- if f.status == "suppressed" %} · {{ (f.suppression_reason or "")|replace("_", " ") }}: {{ f.suppression_note }}
             {%- if rules.get(f.rule_suppression_id) %} · the rule, in <span class="mono">{{ rules[f.rule_suppression_id].pattern }}</span>{% endif %}{% endif %}</div></td>
         <td class="opt small mono">{% if f.file %}{{ f.file }}{% if f.line %}:{{ f.line }}{% endif %}{% else %}<span class="muted">–</span>{% endif %}</td>

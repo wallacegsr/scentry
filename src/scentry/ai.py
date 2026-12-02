@@ -139,43 +139,71 @@ keep, or what to watch for."""
 # --- for the portal -------------------------------------------------------------------------
 
 
-def state_row(session: Session) -> AiState:
-    row = session.get(AiState, 1)
+def state_row(session: Session, slot: int = 1) -> AiState:
+    row = session.get(AiState, slot)
     if row is None:
-        row = AiState(id=1)
+        row = AiState(id=slot)
         session.add(row)
         session.flush()
     return row
 
 
+def models(session: Session) -> list[AiState]:
+    """The models set up, in slot order: the portal offers these."""
+    return list(session.scalars(select(AiState).where(AiState.configured)
+                                .order_by(AiState.id)))  # fmt: skip
+
+
 def enabled(session: Session) -> bool:
-    row = session.get(AiState, 1)
-    return bool(row and row.configured)
+    return bool(models(session))
 
 
-def note_for(session: Session, kind: str, subject_id: int) -> AiNote | None:
-    return session.scalar(select(AiNote).where(AiNote.kind == kind,
+def note_for(session: Session, kind: str, subject_id: int, slot: int = 1) -> AiNote | None:
+    return session.scalar(select(AiNote).where(AiNote.kind == kind, AiNote.slot == slot,
                                                AiNote.subject_id == subject_id))  # fmt: skip
 
 
-def notes_for(session: Session, kind: str, ids) -> dict[int, AiNote]:
+def answers(session: Session, kind: str, subject_id: int) -> list[AiNote]:
+    """Every model's note about a finding or scan, in slot order."""
+    return list(session.scalars(select(AiNote).where(AiNote.kind == kind,
+                                                     AiNote.subject_id == subject_id)
+                                .order_by(AiNote.slot)))  # fmt: skip
+
+
+def notes_for(session: Session, kind: str, ids) -> dict[int, list[AiNote]]:
     ids = set(ids)
     if not ids:
         return {}
-    rows = session.scalars(select(AiNote).where(AiNote.kind == kind,
-                                                AiNote.subject_id.in_(ids)))  # fmt: skip
-    return {n.subject_id: n for n in rows}
+    rows = session.scalars(select(AiNote).where(AiNote.kind == kind, AiNote.subject_id.in_(ids))
+                           .order_by(AiNote.slot))  # fmt: skip
+    found: dict[int, list[AiNote]] = {}
+    for n in rows:
+        found.setdefault(n.subject_id, []).append(n)
+    return found
+
+
+def agreement(notes: list[AiNote]) -> tuple[str, int] | None:
+    """What a finding's answers say together, for a pill in a list: ("one", 1) for a
+    single answer, ("agree", n) when n models answered alike, ("disagree", n) when they
+    didn't. None before any answer."""
+    said = [n.result.get("real") for n in notes if n.status == "done" and n.result]
+    if not said:
+        return None
+    if len(said) == 1:
+        return "one", 1
+    return ("agree" if len(set(said)) == 1 else "disagree"), len(said)
 
 
 def request(session: Session, kind: str, subject_id: int, target_id: int,
-            user: str | None) -> AiNote:  # fmt: skip
-    """Ask for an explanation (again). One note per finding or scan; asking again
-    replaces the answer. A request already waiting is left as it is."""
+            user: str | None, slot: int = 1) -> AiNote:  # fmt: skip
+    """Ask a model for an explanation (again). One note per finding or scan from each
+    model; asking it again replaces its answer. A request already waiting is left as it
+    is."""
     if kind not in KINDS:
         raise ValueError(kind)
-    note = note_for(session, kind, subject_id)
+    note = note_for(session, kind, subject_id, slot)
     if note is None:
-        note = AiNote(kind=kind, subject_id=subject_id, target_id=target_id)
+        note = AiNote(kind=kind, subject_id=subject_id, target_id=target_id, slot=slot)
         session.add(note)
     elif note.status in PENDING:
         return note
@@ -301,21 +329,21 @@ def _count(state: AiState, now: datetime.datetime) -> None:
 
 
 @contextlib.contextmanager
-def _alive() -> Iterator[None]:
-    """While a model answers, keep telling the portal this service is up. A slow local
-    model can take longer than HEARTBEAT, and the System tab would call it not running."""
+def _alive(slot: int = 1) -> Iterator[None]:
+    """While a model answers, keep telling the portal it is up. A slow local model can
+    take longer than HEARTBEAT, and the System tab would call it not running."""
     stop = threading.Event()
 
     def beat() -> None:
         while not stop.wait(BEAT_SECONDS):
             try:
                 with db.SessionLocal() as session:
-                    state_row(session).seen_at = utcnow()
+                    state_row(session, slot).seen_at = utcnow()
                     session.commit()
             except Exception:
                 log.warning("couldn't tell the portal the service is up", exc_info=True)
 
-    thread = threading.Thread(target=beat, name="ai-alive", daemon=True)
+    thread = threading.Thread(target=beat, name=f"ai-{slot}-alive", daemon=True)
     thread.start()
     try:
         yield
@@ -325,17 +353,19 @@ def _alive() -> Iterator[None]:
 
 
 def run_once(session: Session, provider: Provider, settings: Settings,
-             now: datetime.datetime | None = None) -> str:  # fmt: skip
-    """Answer the oldest waiting request. Returns "idle", "limit", "done", "error" or "retry"."""
+             now: datetime.datetime | None = None, slot: int = 1) -> str:  # fmt: skip
+    """Answer the oldest request waiting for this model (slot). Returns "idle", "limit",
+    "done", "error" or "retry"."""
     now = now or utcnow()
-    state = state_row(session)
+    state = state_row(session, slot)
     state.seen_at = now
+    mine = AiNote.slot == slot
     # A slow local model may take longer than STUCK: wait for its timeout, then some.
     stuck_after = max(STUCK, datetime.timedelta(seconds=settings.ai_timeout + 60))
-    for stuck in session.scalars(select(AiNote).where(AiNote.status == "running",
+    for stuck in session.scalars(select(AiNote).where(mine, AiNote.status == "running",
                                                       AiNote.started_at < now - stuck_after)):
         stuck.status = "queued"  # the service stopped while answering it
-    note = session.scalar(select(AiNote).where(AiNote.status == "queued")
+    note = session.scalar(select(AiNote).where(mine, AiNote.status == "queued")
                           .order_by(AiNote.requested_at, AiNote.id).limit(1))  # fmt: skip
     if note is None:
         session.commit()
@@ -360,29 +390,73 @@ def run_once(session: Session, provider: Provider, settings: Settings,
 
     text, schema = build(session, subject)
     try:
-        with _alive():
+        with _alive(slot):
             answer = provider.ask(SYSTEM, text, schema)
     except Retry as e:
         note.status, note.started_at = "queued", None
         state.error, state.error_at = str(e), utcnow()
         session.commit()
-        log.warning("%s couldn't be reached, trying again later: %s",
-                    ai_providers.PROVIDERS[provider.name], e)
+        log.warning("%s (%s) couldn't be reached, trying again later: %s", provider.model,
+                    ai_providers.PROVIDERS[provider.name], e)  # fmt: skip
         return "retry"
     except AiError as e:
         note.status, note.error, note.finished_at = "error", str(e), utcnow()
         state.error, state.error_at = str(e), utcnow()
         session.commit()
-        log.warning("%s %s: %s", note.kind, note.subject_id, e)
+        log.warning("%s %s, %s: %s", note.kind, note.subject_id, provider.model, e)
         return "error"
     note.status, note.finished_at, note.result = "done", utcnow(), answer.result
     note.model, note.input_tokens, note.output_tokens = (
         answer.model, answer.input_tokens, answer.output_tokens)  # fmt: skip
     state.error = state.error_at = None
     session.commit()
-    log.info("explained %s %s (%s in, %s out)", note.kind, note.subject_id,
+    log.info("%s explained %s %s (%s in, %s out)", answer.model, note.kind, note.subject_id,
              answer.input_tokens, answer.output_tokens)  # fmt: skip
     return "done"
+
+
+def _work(slot: int, provider: Provider, settings: Settings) -> None:
+    """One model's requests, one at a time, for as long as the service runs."""
+    while True:
+        outcome = "idle"
+        try:
+            with db.SessionLocal() as session:
+                outcome = run_once(session, provider, settings, slot=slot)
+        except Exception:
+            log.exception("ai pass failed (%s)", provider.model)
+        if outcome in ("done", "error"):
+            continue  # more may be waiting
+        time.sleep(RETRY_SECONDS if outcome in ("retry", "limit") else LOOP_SECONDS)
+
+
+def start(settings: Settings) -> list[tuple[int, Provider]]:
+    """Set up each slot's model and tell the portal which are on (and what's wrong with
+    them, found without spending anything)."""
+    on = []
+    for n in ai_providers.SLOTS:
+        setup = ai_providers.Slot.of(settings, n)
+        provider, off = ai_providers.make(settings, n)
+        problem = provider.check() if provider else None
+        if provider is None and n > 1 and setup.provider:
+            problem = f"Model {n} is off: {off}"  # set up only partly: on the System tab
+        with db.SessionLocal() as session:
+            state = state_row(session, n)
+            state.configured, state.provider = provider is not None, setup.provider or None
+            state.model, state.seen_at = (provider.model if provider else None), utcnow()
+            state.daily_limit = setup.daily_limit
+            # A fresh start that passes the check clears an old problem from the System tab.
+            state.error, state.error_at = problem, (utcnow() if problem else None)
+            session.commit()
+        if provider is None:
+            if n == 1 or setup.provider:
+                (log.warning if problem else log.info)("model %s is off: %s", n, off)
+            continue
+        if problem:
+            log.warning("%s", problem)
+        log.info("model %s: %s (%s), at most %s requests a day", n, provider.model,
+                 ai_providers.PROVIDERS[provider.name], setup.daily_limit or "unlimited")
+        on.append((n, provider))
+    return on
 
 
 def main(settings: Settings | None = None) -> None:
@@ -390,31 +464,13 @@ def main(settings: Settings | None = None) -> None:
     settings = settings or get_settings()
     db.configure(settings.database_url)
     logs.install("ai", settings)
-    provider, off = ai_providers.make(settings)
-    problem = provider.check() if provider else None
-    with db.SessionLocal() as session:
-        state = state_row(session)
-        state.configured, state.provider = provider is not None, settings.ai_provider
-        state.model, state.seen_at = (provider.model if provider else None), utcnow()
-        state.daily_limit = settings.ai_daily_limit
-        # A fresh start that passes the check clears an old problem from the System tab.
-        state.error, state.error_at = problem, (utcnow() if problem else None)
-        session.commit()
-    if provider is None:
-        log.info("AI explanations are off: %s", off)
-        while True:  # stay up quietly, so a stack with this service unused is healthy
-            time.sleep(3600)
-    if problem:
-        log.warning("%s", problem)
-    log.info("AI explanations on: %s (%s), at most %s requests a day", provider.model,
-             ai_providers.PROVIDERS[provider.name], settings.ai_daily_limit or "unlimited")
-    while True:
-        outcome = "idle"
-        try:
-            with db.SessionLocal() as session:
-                outcome = run_once(session, provider, settings)
-        except Exception:
-            log.exception("ai pass failed")
-        if outcome in ("done", "error"):
-            continue  # more may be waiting
-        time.sleep(RETRY_SECONDS if outcome in ("retry", "limit") else LOOP_SECONDS)
+    on = start(settings)
+    if not on:
+        log.info("AI explanations are off")
+    # Each model answers its own requests, so a slow one doesn't hold up the others.
+    workers = [threading.Thread(target=_work, args=(n, provider, settings), name=f"ai-{n}",
+                                daemon=True) for n, provider in on]  # fmt: skip
+    for w in workers:
+        w.start()
+    while True:  # stay up (quietly when off, so a stack with this service unused is healthy)
+        time.sleep(3600)

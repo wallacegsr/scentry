@@ -277,17 +277,20 @@ class CatalogItem(Base):
 
 
 class AiNote(Base):
-    """Claude's explanation of one finding, or review of one scan: asked for in the portal,
-    written by the ai service. `result` is model output about untrusted text: shown, never
-    acted on."""
+    """A model's explanation of one finding, or review of one scan: asked for in the portal,
+    written by the ai service. One per model (slot) asked; asking again replaces it.
+    `result` is model output about untrusted text: shown, never acted on."""
 
     __tablename__ = "ai_notes"
-    __table_args__ = (UniqueConstraint("kind", "subject_id"),)
+    __table_args__ = (UniqueConstraint("kind", "subject_id", "slot",
+                                       name="uq_ai_notes_subject_slot"),)  # fmt: skip
 
     id: Mapped[int] = mapped_column(primary_key=True)
     target_id: Mapped[int] = mapped_column(ForeignKey("targets.id"), index=True)
     kind: Mapped[str] = mapped_column(String(10))  # "finding" | "scan"
     subject_id: Mapped[int] = mapped_column()  # the finding's or the scan's id
+    # Which of the models set up answers it: 1 (SCENTRY_AI_*), 2 (SCENTRY_AI_2_*) or 3.
+    slot: Mapped[int] = mapped_column(default=1, server_default="1")
     status: Mapped[str] = mapped_column(String(10), default="queued", index=True)
     requested_by: Mapped[str | None] = mapped_column(String(200), default=None)
     requested_at: Mapped[datetime.datetime] = mapped_column(default=utcnow)
@@ -301,8 +304,9 @@ class AiNote(Base):
 
 
 class AiState(Base):
-    """Status of the ai service (one row), for the portal: whether to offer explanations.
-    Never holds the API key."""
+    """Status of one model the ai service can ask, for the portal: whether to offer it.
+    One row per slot (the id): 1 for SCENTRY_AI_*, 2 for SCENTRY_AI_2_*, 3. Never holds
+    an API key."""
 
     __tablename__ = "ai_state"
 

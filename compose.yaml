@@ -145,6 +145,17 @@ services:
       SCENTRY_AI_CONTEXT: ${SCENTRY_AI_CONTEXT:-32768}
       SCENTRY_AI_TIMEOUT: ${SCENTRY_AI_TIMEOUT:-600}
       SCENTRY_AI_DAILY_LIMIT: ${SCENTRY_AI_DAILY_LIMIT:-50}
+      # A second and third model, set up the same way (unused while the provider is empty).
+      SCENTRY_AI_2_PROVIDER: ${SCENTRY_AI_2_PROVIDER:-}
+      SCENTRY_AI_2_MODEL: ${SCENTRY_AI_2_MODEL:-}
+      SCENTRY_AI_2_BASE_URL: ${SCENTRY_AI_2_BASE_URL:-}
+      SCENTRY_AI_2_API_KEY: ${SCENTRY_AI_2_API_KEY:-}
+      SCENTRY_AI_2_DAILY_LIMIT: ${SCENTRY_AI_2_DAILY_LIMIT:-50}
+      SCENTRY_AI_3_PROVIDER: ${SCENTRY_AI_3_PROVIDER:-}
+      SCENTRY_AI_3_MODEL: ${SCENTRY_AI_3_MODEL:-}
+      SCENTRY_AI_3_BASE_URL: ${SCENTRY_AI_3_BASE_URL:-}
+      SCENTRY_AI_3_API_KEY: ${SCENTRY_AI_3_API_KEY:-}
+      SCENTRY_AI_3_DAILY_LIMIT: ${SCENTRY_AI_3_DAILY_LIMIT:-50}
     # For Ollama (or another model server) on this host.
     extra_hosts: ["host.docker.internal:host-gateway"]
     tmpfs: ["/tmp"]

@@ -69,26 +69,75 @@ def label(model: str | None, provider: str | None = None) -> str:
     return model or "AI"
 
 
-def make(settings: Settings, *, client=None, http=None) -> tuple[Provider | None, str]:
-    """The provider the settings choose, or None and why AI explanations are off."""
-    kind = settings.ai_provider
-    model = settings.ai_model.strip() or DEFAULT_MODEL.get(kind, "")
-    url = (settings.ai_base_url.strip() or DEFAULT_URL.get(kind, "")).rstrip("/")
+def names(models: dict[int, tuple[str | None, str | None]]) -> dict[int, str]:
+    """What the portal calls each of several models, by slot, from (model, provider):
+    label(), or the model's own name where two would be called the same ("Claude")."""
+    short = {n: label(model, provider) for n, (model, provider) in models.items()}
+    twice = {s for s in short.values() if list(short.values()).count(s) > 1}
+    return {n: (models[n][0] or s) if s in twice else s for n, s in short.items()}
+
+
+SLOTS = (1, 2, 3)  # the models that can be set up at once: SCENTRY_AI_*, _AI_2_*, _AI_3_*
+
+
+@dataclass(frozen=True, slots=True)
+class Slot:
+    """One model's settings, as the environment gives them."""
+
+    n: int
+    provider: str  # "" when unused
+    model: str
+    base_url: str
+    key: str
+    key_var: str  # the variable the key came from, for messages about it
+    daily_limit: int
+
+    def var(self, name: str) -> str:
+        """A setting's environment variable, as messages name it."""
+        return f"SCENTRY_AI_{name}" if self.n == 1 else f"SCENTRY_AI_{self.n}_{name}"
+
+    @classmethod
+    def of(cls, settings: Settings, n: int = 1) -> Slot:
+        if n == 1:
+            provider, model, url = settings.ai_provider, settings.ai_model, settings.ai_base_url
+            limit, keys = settings.ai_daily_limit, [(settings.ai_api_key, "SCENTRY_AI_API_KEY")]
+        else:
+            provider, model, url, limit, key = (getattr(settings, f"ai_{n}_{name}") for name in
+                                                ("provider", "model", "base_url",
+                                                 "daily_limit", "api_key"))  # fmt: skip
+            keys = [(key, f"SCENTRY_AI_{n}_API_KEY")]
+        if provider == "anthropic":
+            # The first model's key was SCENTRY_ANTHROPIC_API_KEY before there were others;
+            # another Claude model takes its own key, else that one.
+            claude = (settings.anthropic_api_key, "SCENTRY_ANTHROPIC_API_KEY")
+            keys = [claude, *keys] if n == 1 else [*keys, claude]
+        key, key_var = next(((k.strip(), v) for k, v in keys if k.strip()), ("", keys[0][1]))
+        return cls(n, provider, model.strip(), url.strip(), key, key_var, limit)
+
+
+def make(settings: Settings, n: int = 1, *, client=None,
+         http=None) -> tuple[Provider | None, str]:  # fmt: skip
+    """The provider a slot of the settings chooses, or None and why it is off."""
+    s = Slot.of(settings, n)
+    kind = s.provider
+    if not kind:
+        return None, f"no {s.var('PROVIDER')}"
+    model = s.model or DEFAULT_MODEL.get(kind, "")
+    url = (s.base_url or DEFAULT_URL.get(kind, "")).rstrip("/")
     if kind == "anthropic":
-        key = settings.anthropic_api_key.strip() or settings.ai_api_key.strip()
-        if not key:
-            return None, "no SCENTRY_ANTHROPIC_API_KEY"
-        client = client or anthropic.Anthropic(api_key=key, timeout=float(settings.ai_timeout))
-        return Claude(client, model), ""
+        if not s.key:
+            return None, f"no {s.key_var}"
+        client = client or anthropic.Anthropic(api_key=s.key, timeout=float(settings.ai_timeout))
+        return Claude(client, model, s.key_var), ""
     if not model:
-        return None, f"SCENTRY_AI_PROVIDER={kind} needs SCENTRY_AI_MODEL"
+        return None, f"{s.var('PROVIDER')}={kind} needs {s.var('MODEL')}"
     parts = urlsplit(url)
     if parts.scheme not in ("http", "https") or not parts.hostname:
-        return None, "SCENTRY_AI_BASE_URL isn't an http(s) address"
+        return None, f"{s.var('BASE_URL')} isn't an http(s) address"
     http = http or Http(settings.ai_timeout)
     if kind == "ollama":
         return Ollama(url, model, settings.ai_context, http), ""
-    return OpenAICompatible(url, model, settings.ai_api_key.strip(), http), ""
+    return OpenAICompatible(url, model, s.key, http, s.key_var), ""
 
 
 # --- answers ----------------------------------------------------------------------------
@@ -134,8 +183,8 @@ def _cut(text: object, limit: int = 300) -> str:
 class Claude:
     name = "anthropic"
 
-    def __init__(self, client, model: str):
-        self.client, self.model = client, model
+    def __init__(self, client, model: str, key_var: str = "SCENTRY_ANTHROPIC_API_KEY"):
+        self.client, self.model, self.key_var = client, model, key_var
 
     def check(self) -> str | None:
         return None  # a wrong key shows on the first request
@@ -158,7 +207,7 @@ class Claude:
                 anthropic.APIConnectionError) as e:  # fmt: skip
             raise Retry(_api_message(e)) from e
         except anthropic.AuthenticationError as e:
-            raise AiError("Anthropic refused the API key (SCENTRY_ANTHROPIC_API_KEY).") from e
+            raise AiError(f"Anthropic refused the API key ({self.key_var}).") from e
         except anthropic.APIStatusError as e:
             if e.status_code >= 500:
                 raise Retry(_api_message(e)) from e
@@ -312,8 +361,9 @@ class Ollama:
 class OpenAICompatible:
     name = "openai"
 
-    def __init__(self, url: str, model: str, key: str, http: Callable[..., Reply]):
-        self.url, self.model, self.http = url, model, http
+    def __init__(self, url: str, model: str, key: str, http: Callable[..., Reply],
+                 key_var: str = "SCENTRY_AI_API_KEY"):  # fmt: skip
+        self.url, self.model, self.http, self.key_var = url, model, http, key_var
         self.headers = {"Authorization": f"Bearer {key}"} if key else {}
 
     def check(self) -> str | None:
@@ -322,11 +372,13 @@ class OpenAICompatible:
         except (Retry, AiError) as e:
             return str(e)
         if reply.status in (401, 403):
-            return "The server refused the API key (SCENTRY_AI_API_KEY)"
+            return f"The server refused the API key ({self.key_var})"
         listed = reply.data.get("data") if isinstance(reply.data, dict) else None
         if reply.status == 200 and isinstance(listed, list):
-            ids = {m.get("id") for m in listed if isinstance(m, dict)}
-            if ids and self.model not in ids:
+            # Gemini names them as its own API does: "models/gemini-3.8-flash".
+            ids = {i.removeprefix("models/") for m in listed
+                   if isinstance(m, dict) and isinstance(i := m.get("id"), str)}  # fmt: skip
+            if ids and self.model.removeprefix("models/") not in ids:
                 return f"The server doesn't list a model {self.model}"
         return None  # not every server lists its models: the first request will tell
 
@@ -342,7 +394,7 @@ class OpenAICompatible:
         data = reply.data if isinstance(reply.data, dict) else {}
         why = _error_text(data)
         if reply.status in (401, 403):
-            raise AiError("The server refused the API key (SCENTRY_AI_API_KEY).")
+            raise AiError(f"The server refused the API key ({self.key_var}).")
         if reply.status == 429 or reply.status >= 500:
             raise Retry(why or f"HTTP {reply.status}")
         if reply.status != 200:

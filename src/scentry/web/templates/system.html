@@ -7,7 +7,7 @@
 {%- endmacro %}
 
 {% block main %}
-{% set sync, notifier, ai_state = state.sync, state.notifier, state.ai_state %}
+{% set sync, notifier, ai_models = state.sync, state.notifier, state.ai_models %}
 {% set chip = {} %}{% for name, st, text in state.chips %}{% set _ = chip.update({name: (st, text)}) %}{% endfor %}
 <div class="page-head">
   <div class="title">{{ icon("system", 26) }}
@@ -87,22 +87,25 @@
   <section class="card">
     <div class="card-head"><h2>{{ icon("spark", 16) }} AI explanations</h2>{{ status(*chip["AI"]) }}</div>
     <div class="card-body">
-      {% if not ai_state or not ai_state.configured %}
+      {% if not ai_models %}
         <p class="muted small">Off · set up a model on the ai service: Claude (SCENTRY_ANTHROPIC_API_KEY), or a
           model on Ollama or an OpenAI-compatible server (SCENTRY_AI_PROVIDER). The README's "AI explanations" says how.</p>
       {% else %}
-        {% if state.ai_gone %}<p><span class="pill bad">ai service not running</span></p>{% endif %}
-        {% if state.ai_limit %}<p><span class="pill warn">today's limit used up</span></p>{% endif %}
-        <p class="small">{{ ai_state.model }} · {{ providers.get(ai_state.provider, "Anthropic") }} · on request, from a finding or a scan
-          {%- if ai_state.daily_limit %} · {{ ai_state.used if ai_state.day == now.date().isoformat() else 0 }} of {{ ai_state.daily_limit }} today{% endif %}</p>
-        {% if ai_state.error %}
-          <p class="error-text small">{{ ai_state.error }} ({{ ai_state.error_at|ago(now) }})</p>
-        {% endif %}
-        {% if ai_state.provider not in (none, "anthropic") %}
-          <p class="muted small">A smaller model is easier to mislead with text planted in scanned code, and weaker at
-            security reasoning: read its answers as hints.</p>
-        {% endif %}
+        {% if state.ai_gone and state.ai_gone|length == ai_models|length %}<p><span class="pill bad">ai service not running</span></p>{% endif %}
+        <ul class="models">
+          {% for m in ai_models %}
+          <li><span class="small"><strong>{{ m.model }}</strong> · {{ providers.get(m.provider, "Anthropic") }}
+            {%- if m.daily_limit %} · {{ m.used if m.day == now.date().isoformat() else 0 }} of {{ m.daily_limit }} today{% endif %}</span>
+            {%- if m.id in state.ai_gone and state.ai_gone|length < ai_models|length %} <span class="pill bad">not answering</span>{% endif %}
+            {%- if m.id in state.ai_limit %} <span class="pill warn">today's limit used up</span>{% endif %}
+            {% if m.error %}<span class="error-text small">{{ m.error }} ({{ m.error_at|ago(now) }})</span>{% endif %}</li>
+          {% endfor %}
+        </ul>
+        <p class="muted small">On request, from a finding or a scan{% if ai_models|length > 1 %}: the page asks which model{% endif %}.
+          {%- if ai_models|rejectattr("provider", "in", [none, "anthropic"])|list %} A smaller model is easier to mislead with text
+          planted in scanned code, and weaker at security reasoning: read its answers as hints.{% endif %}</p>
       {% endif %}
+      {% for m in state.ai_off %}<p class="error-text small">{{ m.error }}</p>{% endfor %}
     </div>
   </section>
 
@@ -139,10 +142,12 @@
   <section class="card">
     <div class="card-head"><h2>{{ icon("download", 16) }} Export</h2></div>
     <div class="card-body">
-      <p class="small"><a href="/export.json">Everything as JSON</a>: every target, its findings and current result.</p>
-      <p class="small">Findings as CSV: <a href="/export/findings.csv?status=open">open</a> · <a href="/export/findings.csv">all</a></p>
+      <p class="small">Every target with its findings and current result, as JSON; or the findings alone, as
+        a spreadsheet (CSV).</p>
       <p class="muted small">Each target's page exports its own, as JSON or SARIF.</p>
     </div>
+    <div class="card-foot small"><a href="/export.json">Everything (JSON)</a> · Findings (CSV):
+      <a href="/export/findings.csv?status=open">open</a> · <a href="/export/findings.csv">all</a></div>
   </section>
 </div>
 
