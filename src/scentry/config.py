@@ -113,7 +113,9 @@ class Settings(BaseSettings):
     ai_api_key: str = ""  # openai: the server's key, if it wants one
     ai_context: int = 32768  # ollama: the context size (tokens) to load the model with
     ai_timeout: int = 600  # seconds to wait for one answer
-    ai_daily_limit: int = 50  # requests per day (UTC); further ones wait for the next day
+    # Answers per day (UTC), 0 for no limit; further requests wait for the next day. Tries
+    # that get no answer (an overloaded or unreachable model) don't count.
+    ai_daily_limit: int = 50
     # Up to two more models, set up the same way (SCENTRY_AI_2_PROVIDER and so on): the
     # portal then asks which one to explain with, and shows each one's answer. Unused while
     # its provider is empty. Each has its own daily limit; the context and timeout above

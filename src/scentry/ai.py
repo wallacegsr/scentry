@@ -387,7 +387,6 @@ def run_once(session: Session, provider: Provider, settings: Settings,
         session.commit()
         return "error"
     note.status, note.started_at = "running", now
-    _count(state, now)  # a request sent counts, answered or not
     session.commit()
 
     text, schema = build(session, subject)
@@ -397,7 +396,9 @@ def run_once(session: Session, provider: Provider, settings: Settings,
     except Retry as e:
         note.tries = (note.tries or 0) + 1
         state.error, state.error_at = str(e), utcnow()
-        if note.tries >= MAX_TRIES:  # down for long: don't use up the day's limit on it
+        # Not counted against the daily limit: tried every minute, an outage would use up
+        # the day's in minutes. Down for long, it stops trying.
+        if note.tries >= MAX_TRIES:
             note.status, note.finished_at = "error", utcnow()
             note.error = f"{e}. Gave up after {note.tries} tries; ask again later."
             session.commit()
@@ -410,12 +411,14 @@ def run_once(session: Session, provider: Provider, settings: Settings,
         log.warning("%s (%s) couldn't answer, trying again in a minute: %s", provider.model,
                     ai_providers.PROVIDERS[provider.name], e)  # fmt: skip
         return "retry"
-    except AiError as e:
+    except AiError as e:  # it reached the model, and isn't tried again: counted
+        _count(state, utcnow())
         note.status, note.error, note.finished_at = "error", str(e), utcnow()
         state.error, state.error_at = str(e), utcnow()
         session.commit()
         log.warning("%s %s, %s: %s", note.kind, note.subject_id, provider.model, e)
         return "error"
+    _count(state, utcnow())
     note.status, note.finished_at, note.result = "done", utcnow(), answer.result
     note.error = None  # a try that didn't go through, before this one
     note.model, note.input_tokens, note.output_tokens = (

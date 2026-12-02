@@ -458,8 +458,11 @@ def test_the_portal_with_several_models(settings):
 
 def test_a_model_that_is_down_is_tried_again_then_given_up(session, settings, monkeypatch):
     """An overloaded or unreachable model is asked again a minute later: the request says
-    why it is waiting, and is given up after MAX_TRIES so it can't use up the day."""
+    why it is waiting, and is given up after MAX_TRIES. Only answers count against the
+    daily limit, so an outage can't use up the day."""
     monkeypatch.setattr(ai, "MAX_TRIES", 3)
+    state = ai.state_row(session)
+    state.daily_limit = 1
     f = owned_finding(session)
     note = ai.request(session, "finding", f.id, f.target_id, "admin")
     request = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
@@ -472,6 +475,7 @@ def test_a_model_that_is_down_is_tried_again_then_given_up(session, settings, mo
     assert ai.run_once(session, provider(FakeClaude(down)), settings) == "error"
     assert note.status == "error" and note.tries == 3
     assert note.error == "Overloaded (HTTP 503). Gave up after 3 tries; ask again later."
+    assert not state.used  # three tries, none answered
 
     # Asked again, it starts counting afresh, and an answer clears the last failure.
     ai.request(session, "finding", f.id, f.target_id, "admin")
@@ -479,6 +483,7 @@ def test_a_model_that_is_down_is_tried_again_then_given_up(session, settings, mo
     assert ai.run_once(session, provider(FakeClaude(down)), settings) == "retry"
     assert ai.run_once(session, provider(FakeClaude(FINDING_ANSWER)), settings) == "done"
     assert (note.status, note.error, note.tries) == ("done", None, 1)  # one unanswered
+    assert state.used == 1 and ai.limit_reached(state, utcnow())
 
 
 def test_the_page_says_why_a_request_waits(settings):

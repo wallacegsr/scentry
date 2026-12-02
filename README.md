@@ -452,9 +452,13 @@ That is the one worth reading closely. A scan's reviews get a tab per model too.
 Each is given the same instructions and material, no tools, and must answer in a fixed
 JSON shape, which is checked before anything is stored. When the service starts it
 checks what it can without spending anything (for Ollama: that it answers and has the
-model) and shows a problem on the System tab. At most `SCENTRY_AI_DAILY_LIMIT` requests
-a day are sent to each model (50; 0 for no limit); the System tab shows how many have
-been used. A
+model) and shows a problem on the System tab. Each model answers at most
+`SCENTRY_AI_DAILY_LIMIT` requests a day, UTC (50 unless set; `0` for no limit: an empty
+value means 50), and the System tab shows how many it has answered. Only answers count:
+a model that is overloaded or unreachable is asked again every minute, and those tries
+don't use up the day (after 30 of them, about half an hour, the request is given up).
+A free tier with a small daily quota, like Gemini's, can have a limit of its own while a
+local model has none: `SCENTRY_AI_DAILY_LIMIT=0`, `SCENTRY_AI_2_DAILY_LIMIT=10`. A
 finding's explanation is usually a couple of thousand tokens; a scan's review with many
 findings, more (on Ollama, a long review may need a bigger `SCENTRY_AI_CONTEXT`). A local
 model on a CPU can take minutes: `SCENTRY_AI_TIMEOUT` (600 s) is how long one answer
