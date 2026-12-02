@@ -3,7 +3,7 @@
 name = "scentry-tool-semgrep"
 version = "0"
 requires-python = "==3.13.*"
-dependencies = ["semgrep==1.185.0"]
+dependencies = ["semgrep==1.186.0"]
 
 [tool.uv]
 package = false
