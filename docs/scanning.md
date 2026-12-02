@@ -1,0 +1,79 @@
+# How scanning works
+
+- [The scanners](#the-scanners)
+- [Rules that hold everywhere](#rules-that-hold-everywhere)
+- [How a repository is graded](#how-a-repository-is-graded)
+- [When a repository is scanned](#when-a-repository-is-scanned)
+- [Repositories too big to clone](#repositories-too-big-to-clone)
+
+## The scanners
+
+| Scanner | Looks for | Runs on |
+|---|---|---|
+| [Semgrep](https://semgrep.dev) | Insecure code patterns, most languages | Repositories |
+| [Gitleaks](https://github.com/gitleaks/gitleaks) | Secrets, through the whole git history (values redacted; the latest commit only for a repository too big to clone whole) | Repositories |
+| [OSV-Scanner](https://github.com/google/osv-scanner) | Known-vulnerable dependencies | Repositories |
+| [Trivy](https://trivy.dev) | Dockerfile, compose, Kubernetes, Terraform misconfiguration | Repositories |
+| [zizmor](https://github.com/zizmorcore/zizmor) | GitHub Actions workflow weaknesses | Repositories with workflows |
+| [Bandit](https://bandit.readthedocs.io) | Python-specific issues | Repositories with Python |
+| [Barkley](https://github.com/SeriesOfTubez/ha-barkley) | Home Assistant: token exfiltration, dependencies resolved as HA installs them, malware heuristics, undeclared hosts, release and publisher history | HA integrations; a repository that holds one |
+
+A repository that contains a Home Assistant integration gets both: the general
+scanners and the Home Assistant checks. `SCENTRY_DISABLED_SCANNERS` switches any of them
+off.
+
+## Rules that hold everywhere
+
+- **Nothing scanned is ever run, built or installed.**
+- **A scan with a missing, failed or timed-out scanner is marked incomplete** and
+  can't get the top grade. So is one where a scanner ran but some of its own checks
+  didn't (Barkley's, each listed in its report). The scan's page says what didn't
+  finish and why, and so does the log.
+- **A repository can't hide code from the scanners.** In-repo ignore and config files
+  (in any folder, for the scanners that read them there) and inline `nosemgrep`,
+  `nosec`, `gitleaks:allow` and zizmor ignore comments aren't honoured, and zizmor
+  reads workflows a `.gitignore` lists, unless you switch that on
+  (`SCENTRY_HONOR_REPO_IGNORES`). Trivy's inline `trivy:ignore` comments are the
+  exception: it has no switch for them. Suppress a finding in the portal instead: it
+  needs a reason and comes back for review after 90 days by default.
+- **A finding is only marked fixed when the scanner that found it ran successfully**
+  and no longer reports it.
+
+## How a repository is graded
+
+Each **problem** costs points once (critical 25, high 10, medium 3, low 1), however
+many places it is found in: thirteen unpinned actions are one thing to fix. Two
+scanners' rules that flag exactly the same places count once, at the worse severity. An
+open critical caps the grade at D, an open high at B, and an incomplete scan at B. A is
+90+, B 80+, C 70+, D 60+. The target's page shows the arithmetic, and its JSON export
+lists the problems.
+
+One vulnerability is one problem, whatever it is called. osv-scanner names it by its
+CVE, Barkley (for a repository that holds an HA integration) by its GHSA, in one finding
+per package; every alias either lists links the names. A finding that only repeats
+vulnerabilities another finding reports is marked **same vulnerability** on the
+target's page: it is counted, and announced, once. Suppressing a vulnerability under one
+name covers its other names too.
+
+A Home Assistant integration or card isn't graded A–F: it gets Barkley's
+[Threat and Exposure](home-assistant.md#threat-and-exposure) readings.
+
+## When a repository is scanned
+
+When it's added, on its interval (weekly by default, for new advisories and rules), when
+you press **Scan now**, and on each new commit. Every `SCENTRY_COMMIT_POLL_MINUTES`
+(15), when it has nothing queued, the runner asks the git host what the branch (or the
+default branch) points at, with `git ls-remote` and the same token as a clone: one small
+request, nothing downloaded. A commit that hasn't been scanned is queued. It polls
+rather than waiting for webhooks, so the portal needn't be reachable from the internet.
+Each target's page can switch this off; local paths aren't watched.
+
+## Repositories too big to clone
+
+A repository too big to clone whole is fetched as its latest commit only: one bigger
+than 200 MB on GitHub (with its history, as GitHub's API gives it,
+`SCENTRY_FULL_CLONE_MAX_MB`), or one whose full clone takes longer than five minutes or
+doesn't fit in the runner's work space (`SCENTRY_WORK_SIZE`). Every scanner still reads
+all of its files, but Gitleaks doesn't look for secrets in older commits; the scan's
+page says so, and why. A repository whose latest commit alone takes longer, or doesn't
+fit, fails with that reason.

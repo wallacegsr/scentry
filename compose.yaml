@@ -1,6 +1,6 @@
 # Scentry stack. Pulls the published images: `docker compose up -d`, or a Portainer
 # stack from this repository; set the variables from .env.example in either. To build
-# the images from this checkout instead, add compose.build.yaml (see the README).
+# the images from this checkout instead, add compose.build.yaml (see docs/install.md).
 name: scentry
 
 x-hardening: &hardening

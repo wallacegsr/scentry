@@ -89,7 +89,7 @@
     <div class="card-body">
       {% if not ai_models %}
         <p class="muted small">Off · set up a model on the ai service: Claude (SCENTRY_ANTHROPIC_API_KEY), or a
-          model on Ollama or an OpenAI-compatible server (SCENTRY_AI_PROVIDER). The README's "AI explanations" says how.</p>
+          model on Ollama or an OpenAI-compatible server (SCENTRY_AI_PROVIDER). Scentry's docs/ai.md says how.</p>
       {% else %}
         {% if state.ai_gone and state.ai_gone|length == ai_models|length %}<p><span class="pill bad">ai service not running</span></p>{% endif %}
         <ul class="models">

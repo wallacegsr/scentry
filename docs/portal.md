@@ -1,0 +1,100 @@
+# The portal
+
+- [Finding your way around](#finding-your-way-around)
+- [Lists, sorting and export](#lists-sorting-and-export)
+- [Findings and suppressing them](#findings-and-suppressing-them)
+- [A finding's page](#a-findings-page)
+- [Sharing a finding](#sharing-a-finding)
+- [The log](#the-log)
+
+![The overview](images/overview.png)
+
+## Finding your way around
+
+Tabs across the top: **Overview**, **Home Assistant**, **Repositories** and **System**
+(Home Assistant, notifications, AI explanations, the log and the exports). Home
+Assistant has three lists under it: **Installed** (what the Marketplace has installed),
+**Not installed** (checked before installing, or since removed) and **Marketplace**.
+Repositories has two: **Mine**, your own code, and **Others**, repositories you use,
+run or are deciding about. They are scanned the same way; an AI explanation of a
+finding in someone else's code is written for a person who can't change it. Each
+repository's page moves it between the two.
+
+The overview shows each list's results at a glance, what needs a look (failed scans, an
+app with a sign of a threat or high Exposure, an update that reads worse, low scores,
+critical or high findings) and the latest scans. A row leads to its page: a target, then
+each finding on a page of its own.
+
+![The Home Assistant list](images/home-assistant.png)
+
+## Lists, sorting and export
+
+Every table sorts by clicking a column heading and has a search box. Both are done by
+the server, as part of the address, so a sorted or filtered table can be bookmarked.
+**Add a target** is a button on the Mine, Others and Not installed lists; it, and the
+other forms (notifications, suppressing, removing), open in a pop-up. **Export**, in
+the header of the overview, each tab and each target, downloads what that page covers:
+JSON, findings as CSV (open, or all), and for a target SARIF too. Light and dark follow
+the system.
+
+The lists of targets, and a target's findings, can be **Cards** or a **Table** (the
+switch above the list), sorted and searched the same way; the choice is kept in a cookie,
+for each kind of list. An app's card says in a sentence or two what matters most about
+it, with a few chips: the worst kinds of finding, then its privacy notes.
+
+![A repository's page, with its grade worked out](images/repository.png)
+
+## Findings and suppressing them
+
+A target's findings show when each was first seen and when a scan last reported it. To
+suppress several at once, tick them on the Open tab (or search, for a rule's name, say,
+and **tick all shown**), then **Suppress ticked…**: one reason and review date for all
+of them, and one note for all, or a note of its own for any of them. A finding's own
+**Suppress** can also take the target's other open findings from the same rule with it.
+
+Those are suppressed one by one: a new test or form, or an edit to the lines a finding
+quotes, brings the same false positive back as a new finding. For that, a finding's
+**Suppress** also offers **suppress this rule in a folder**: one rule, in the files that
+match a pattern (`tests/`, or `src/**/*.html`), never in every file. The page shows the
+open findings the pattern takes in before anything is suppressed; after that, each
+finding of that rule a scan opens in those files is suppressed as it's found, new code
+included, until the review date. The target's page lists these, with how many findings
+each covers, and **Remove** opens them again. A finding reopened by hand stays open.
+
+## A finding's page
+
+![A finding in plain words](images/finding.png)
+
+A finding's page puts it in plain words first. For a Home Assistant finding they're
+Barkley's: what it means and whether to worry. For a vulnerable package: whether a
+release fixes it, how far behind the newest release it is (and whether that one is years
+old), whether the app asks for it itself or it comes in through another library, each
+advisory linked to its record on OSV, and what you can do about it, which for someone
+else's app is to ask its developer. For your own code, it's the rule's longer
+description and documentation page, when the scanner gives them. The scanner's own
+message and code excerpt follow. With [AI explanations](ai.md) set up, a model's
+explanation can be asked for here too.
+
+## Sharing a finding
+
+**Share**, on a finding's page, writes it up as Markdown for a GitHub issue, a security
+advisory or a message: what was found, by which scanner and rule, a link to the line at
+the commit that was scanned, the code excerpt, and, if you choose, the AI explanation,
+marked as a model's. Copy it from the page or download it as a `.md` file. When the code
+is on GitHub, **New issue** opens that repository's new-issue page with it filled in, for
+you to check and submit; Scentry sends nothing. For an integration or card, which is
+someone else's code, the page points to the repository's security page first: something
+exploitable is best reported privately. Text from the scanned code (and the model's)
+comes out as plain text: it can't add links or formatting, or @mention anyone. A secret
+scanner's excerpt is left out, and so is the AI's advice about installing an add-on.
+
+## The log
+
+**Log**, from the System tab, is what every service did and what went wrong, in one
+place and newest first: a scanner that didn't finish, a scan that failed, a notification
+that wasn't delivered, a lost connection to Home Assistant, a model that couldn't be
+reached. Search it, show one service, or only warnings and errors; a scan it mentions is
+a link. It holds Scentry's own messages and other software's warnings and errors, not
+each page view; secrets a service holds (tokens, passwords, notification URLs) are
+blanked before a message is kept. It's kept `SCENTRY_LOG_DAYS` days (14). Each
+container's output (`docker compose logs`) still has every line.
