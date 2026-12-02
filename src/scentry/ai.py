@@ -46,6 +46,7 @@ HEARTBEAT = datetime.timedelta(minutes=2)  # the portal calls the service gone a
 STUCK = datetime.timedelta(minutes=15)  # a "running" note this old was interrupted
 LOOP_SECONDS = 3
 RETRY_SECONDS = 60  # after an overloaded or unreachable API
+MAX_TRIES = 30  # then the request is given up: about half an hour of an API that's down
 BEAT_SECONDS = 30  # while a model answers, the service says it's alive this often
 MAX_FINDINGS = 60  # in a scan review; the most severe first
 MESSAGE_CHARS = 800
@@ -211,6 +212,7 @@ def request(session: Session, kind: str, subject_id: int, target_id: int,
     note.started_at = note.finished_at = None
     note.result = note.error = note.model = None
     note.input_tokens = note.output_tokens = None
+    note.tries = 0
     session.commit()
     return note
 
@@ -393,10 +395,19 @@ def run_once(session: Session, provider: Provider, settings: Settings,
         with _alive(slot):
             answer = provider.ask(SYSTEM, text, schema)
     except Retry as e:
-        note.status, note.started_at = "queued", None
+        note.tries = (note.tries or 0) + 1
         state.error, state.error_at = str(e), utcnow()
+        if note.tries >= MAX_TRIES:  # down for long: don't use up the day's limit on it
+            note.status, note.finished_at = "error", utcnow()
+            note.error = f"{e}. Gave up after {note.tries} tries; ask again later."
+            session.commit()
+            log.warning("%s %s, %s: gave up after %s tries: %s", note.kind, note.subject_id,
+                        provider.model, note.tries, e)  # fmt: skip
+            return "error"
+        # Shown on the request while it waits: why it hasn't been answered yet.
+        note.status, note.started_at, note.error = "queued", None, str(e)
         session.commit()
-        log.warning("%s (%s) couldn't be reached, trying again later: %s", provider.model,
+        log.warning("%s (%s) couldn't answer, trying again in a minute: %s", provider.model,
                     ai_providers.PROVIDERS[provider.name], e)  # fmt: skip
         return "retry"
     except AiError as e:
@@ -406,6 +417,7 @@ def run_once(session: Session, provider: Provider, settings: Settings,
         log.warning("%s %s, %s: %s", note.kind, note.subject_id, provider.model, e)
         return "error"
     note.status, note.finished_at, note.result = "done", utcnow(), answer.result
+    note.error = None  # a try that didn't go through, before this one
     note.model, note.input_tokens, note.output_tokens = (
         answer.model, answer.input_tokens, answer.output_tokens)  # fmt: skip
     state.error = state.error_at = None

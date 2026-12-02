@@ -454,3 +454,50 @@ def test_the_portal_with_several_models(settings):
     assert 'href="?ai=1#review"' in page and 'href="?ai=2#review"' in page
     r = client.post(f"/scans/{sid}/review?back=target", data={"slot": "2"}, auth=auth)
     assert r.headers["location"] == f"/targets/{tid}?ai=2#review"
+
+
+def test_a_model_that_is_down_is_tried_again_then_given_up(session, settings, monkeypatch):
+    """An overloaded or unreachable model is asked again a minute later: the request says
+    why it is waiting, and is given up after MAX_TRIES so it can't use up the day."""
+    monkeypatch.setattr(ai, "MAX_TRIES", 3)
+    f = owned_finding(session)
+    note = ai.request(session, "finding", f.id, f.target_id, "admin")
+    request = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
+    down = anthropic.InternalServerError(
+        "overloaded", response=httpx2.Response(503, request=request),
+        body={"error": {"message": "Overloaded"}})  # fmt: skip
+    for tries in (1, 2):
+        assert ai.run_once(session, provider(FakeClaude(down)), settings) == "retry"
+        assert (note.status, note.tries, note.error) == ("queued", tries, "Overloaded (HTTP 503)")
+    assert ai.run_once(session, provider(FakeClaude(down)), settings) == "error"
+    assert note.status == "error" and note.tries == 3
+    assert note.error == "Overloaded (HTTP 503). Gave up after 3 tries; ask again later."
+
+    # Asked again, it starts counting afresh, and an answer clears the last failure.
+    ai.request(session, "finding", f.id, f.target_id, "admin")
+    assert (note.tries, note.error) == (0, None)
+    assert ai.run_once(session, provider(FakeClaude(down)), settings) == "retry"
+    assert ai.run_once(session, provider(FakeClaude(FINDING_ANSWER)), settings) == "done"
+    assert (note.status, note.error, note.tries) == ("done", None, 1)  # one unanswered
+
+
+def test_the_page_says_why_a_request_waits(settings):
+    from scentry.web.app import create_app
+
+    client = TestClient(create_app(settings), follow_redirects=False)
+    auth = ("admin", "pw")
+    with db.SessionLocal() as session:
+        f = owned_finding(session)
+        fid = f.id
+        for n, model in ((1, "claude-opus-5-5"), (2, "gemini-3.8-flash")):
+            state = ai.state_row(session, n)
+            state.configured, state.model, state.seen_at = True, model, utcnow()
+        ai.request(session, "finding", fid, f.target_id, "admin")
+        note = ai.request(session, "finding", fid, f.target_id, "admin", slot=2)
+        note.tries, note.error = 4, "The model is overloaded. Please try again later. (HTTP 503)"
+        session.commit()
+    page = client.get(f"/findings/{fid}?ai=2", auth=auth).text
+    assert ("Waiting to try again: The model is overloaded. Please try again later. "
+            "(HTTP 503). Tried 4 times; the next try is in about a minute.") in page
+    assert '<span class="v unclear">retrying…</span>' in page
+    assert '<span class="v">answering…</span>' in page  # the first model's, not retried

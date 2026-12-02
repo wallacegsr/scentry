@@ -283,7 +283,9 @@ def _json(raw: bytes) -> Any:
 
 def _error_text(data: Any) -> str:
     """The message in an error body: Ollama's {"error": "..."}, OpenAI's {"error":
-    {"message": "..."}}."""
+    {"message": "..."}}, or Gemini's, which is OpenAI's in a list."""
+    if isinstance(data, list) and data:
+        data = data[0]
     if isinstance(data, dict):
         err = data.get("error")
         if isinstance(err, dict):
@@ -392,13 +394,14 @@ class OpenAICompatible:
                                                 "schema": schema}},
         }, headers=self.headers)  # fmt: skip
         data = reply.data if isinstance(reply.data, dict) else {}
-        why = _error_text(data)
+        said = _error_text(reply.data)
+        why = f"{said} (HTTP {reply.status})" if said else f"HTTP {reply.status}"
         if reply.status in (401, 403):
             raise AiError(f"The server refused the API key ({self.key_var}).")
         if reply.status == 429 or reply.status >= 500:
-            raise Retry(why or f"HTTP {reply.status}")
+            raise Retry(why)
         if reply.status != 200:
-            raise AiError(why or f"HTTP {reply.status}")
+            raise AiError(why)
         choice = (data.get("choices") or [{}])[0]
         message = choice.get("message") or {}
         if message.get("refusal") or choice.get("finish_reason") == "content_filter":

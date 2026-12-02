@@ -181,7 +181,7 @@
 </div>
 {% elif note and note.status in ("queued", "running") %}
 <p class="small ai"><span class="pill accent">{{ icon("spark", 14) }} {{ name }}</span>
-  {% if not set_up %}Asked {{ when(note.requested_at) }}, but this model is no longer set up: ask another.{% elif note.status == "running" %}Answering…{% elif limited %}Waiting: today's limit of requests is used up (until midnight UTC).{% else %}Asked {{ when(note.requested_at) }}; the answer appears here.{% endif %}</p>
+  {% if not set_up %}Asked {{ when(note.requested_at) }}, but this model is no longer set up: ask another.{% elif note.status == "running" %}Answering…{% if note.tries %} (try {{ note.tries + 1 }}){% endif %}{% elif note.tries %}Waiting to try again: {{ note.error }}. Tried {{ note.tries }} time{{ "s" if note.tries != 1 }}; the next try is in about a minute.{% elif limited %}Waiting: today's limit of requests is used up (until midnight UTC).{% else %}Asked {{ when(note.requested_at) }}; the answer appears here.{% endif %}</p>
 {% elif note and note.status == "error" %}
 <p class="small error-text">{{ name }} couldn't answer: {{ note.error }}</p>
 {% endif %}
@@ -196,6 +196,7 @@
   {% for n in a.notes %}
   <a href="?ai={{ n.slot }}#{{ anchor }}"{% if n is sameas a.shown %} class="on" aria-current="true"{% endif %}>{{ a.names[n.slot] }}
     {%- if n.status == "done" and n.result and n.result.real %} <span class="v {{ n.result.real }}">{{ {"likely": "looks real", "unlikely": "probably harmless", "unclear": "can't tell"}[n.result.real] }}</span>
+    {%- elif n.status == "queued" and n.tries and n.slot in a.set_up %} <span class="v unclear">retrying…</span>
     {%- elif n.status in ("queued", "running") and n.slot in a.set_up %} <span class="v">answering…</span>
     {%- elif n.status == "error" %} <span class="v unclear">couldn't answer</span>{% endif %}</a>
   {% endfor %}

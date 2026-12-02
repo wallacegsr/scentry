@@ -297,7 +297,9 @@ class AiNote(Base):
     started_at: Mapped[datetime.datetime | None] = mapped_column(default=None)
     finished_at: Mapped[datetime.datetime | None] = mapped_column(default=None)
     result: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
+    # Why it failed; while it waits to be sent again, why the last try didn't go through.
     error: Mapped[str | None] = mapped_column(Text, default=None)
+    tries: Mapped[int] = mapped_column(default=0, server_default="0")  # sent, unanswered
     model: Mapped[str | None] = mapped_column(String(100), default=None)  # that answered
     input_tokens: Mapped[int | None] = mapped_column(default=None)
     output_tokens: Mapped[int | None] = mapped_column(default=None)

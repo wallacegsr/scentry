@@ -186,6 +186,14 @@ def test_openai_compatible():
         ask(Reply(404, {"error": {"message": "no such model"}}))
     with pytest.raises(Retry, match="slow down"):
         ask(Reply(429, {"error": {"message": "slow down"}}))
+    # Gemini wraps its error in a list.
+    overloaded = [{"error": {"code": 503, "status": "UNAVAILABLE",
+                             "message": "The model is overloaded. Please try again later."}}]
+    with pytest.raises(Retry) as busy:
+        ask(Reply(503, overloaded))
+    assert str(busy.value) == "The model is overloaded. Please try again later. (HTTP 503)"
+    with pytest.raises(Retry, match="^HTTP 502$"):
+        ask(Reply(502, None))
 
     listing = Reply(200, {"data": [{"id": "gpt-x"}]})
     assert OpenAICompatible("http://lm/v1", "gpt-x", "", FakeHttp(listing)).check() is None
