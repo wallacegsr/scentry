@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import icon, ai_answers, ai_pill, choice, result, sev, since, when, th, search, modal_head, export_button, export_dialog, look_switch, sort_by %}
+{% from "_macros.html" import icon, ai_answers, ai_pill, review_pill, choice, result, sev, since, when, th, search, modal_head, export_button, export_dialog, look_switch, sort_by %}
 {% from "_app.html" import sections, popularity %}
 {% block title %}{{ target.name }} · Scentry{% endblock %}
 {% block main %}
@@ -141,7 +141,8 @@
         <td><a class="row-link" href="/scans/{{ s.id }}">{{ s.id }}</a></td>
         <td>{{ result(s, progress.get(s.id)) }}</td>
         <td class="small"><span class="mono">{{ s.ref or "" }} {{ (s.commit_sha or "")[:10] }}</span>
-          {%- if s.kind == "recheck" %} <span class="pill">advisories re-checked</span>{% endif %}</td>
+          {%- if s.kind == "recheck" %} <span class="pill">advisories re-checked</span>{% endif %}
+          {%- if reviews.get(s.id) %} {{ review_pill(reviews[s.id]) }}{% endif %}</td>
         <td class="opt small">{{ when(s.finished_at) }}</td>
       </tr>
     {% endfor %}
@@ -325,7 +326,8 @@
         <td><a class="row-link" href="/scans/{{ s.id }}">{{ s.id }}</a></td>
         <td>{{ result(s, progress.get(s.id)) }}</td>
         <td class="small"><span class="mono">{{ s.ref or "" }} {{ (s.commit_sha or "")[:10] }}</span>
-          {%- if s.kind == "recheck" %} <span class="pill">advisories re-checked</span>{% endif %}</td>
+          {%- if s.kind == "recheck" %} <span class="pill">advisories re-checked</span>{% endif %}
+          {%- if reviews.get(s.id) %} {{ review_pill(reviews[s.id]) }}{% endif %}</td>
         <td class="opt small">{{ when(s.finished_at) }}</td>
       </tr>
     {% else %}
@@ -394,6 +396,28 @@
         <span class="inline"><input name="interval_hours" type="number" min="0" max="{{ max_interval }}" value="{{ target.interval_hours }}" class="short" required> hours</span>
         <span class="hint">Now {{ target.interval_hours|every if target.interval_hours else "only when you ask" }}. 0: only when you ask. A day is 24, a week 168; at most {{ max_interval }} (90 days).</span></label>
       <div class="form-actions"><button>Save rescans</button></div>
+    </form>
+  </section>
+  {% endif %}
+
+  {% if review.models %}
+  {% set auto_names = {"off": "Nothing: only when someone asks", "all": "Every model"} %}
+  {% for m in review.models %}{% set _ = auto_names.update({m.id|string: review.model_names[m.id]}) %}{% endfor %}
+  {% set auto_default = {"off": "nothing", "all": "every model"}.get(ai_auto_default) or auto_names.get(ai_auto_default) or "nothing" %}
+  <section class="setting" id="ai-review">
+    <div class="setting-about"><h2>AI review</h2>
+      <p class="muted small">Have each new scan reviewed without pressing Review. A scan with the same
+        result as the one before it, which was reviewed, isn't reviewed again. Each review is one of the
+        model's answers for the day.</p>
+      {{ saved_note("ai-review") }}</div>
+    <form method="post" action="/targets/{{ target.id }}/ai-review" class="stack">
+      <label class="field">Review each new scan with
+        <select name="models">
+          <option value="">default ({{ auto_default }})</option>
+          {% for k, label in auto_names.items() if k != "all" or review.models|length > 1 %}<option value="{{ k }}" {% if target.ai_review == k %}selected{% endif %}>{{ label }}</option>{% endfor %}
+        </select>
+        <span class="hint">The default is SCENTRY_AI_AUTO_REVIEW.</span></label>
+      <div class="form-actions"><button>Save AI review</button></div>
     </form>
   </section>
   {% endif %}

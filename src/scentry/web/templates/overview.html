@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import icon, grade, result, since, th, search, export_button, export_dialog %}
+{% from "_macros.html" import icon, grade, result, review_pill, since, th, search, export_button, export_dialog %}
 {% block title %}Overview · Scentry{% endblock %}
 
 {# One tab's results as a bar: a rect per result (a letter grade, or Barkley's words for an
@@ -118,7 +118,7 @@
     {% for s in recent.rows %}
       <tr class="link">
         <td><a class="row-link name" href="/scans/{{ s.id }}">{{ s.target.name }}</a><div class="sub">{{ tabs[category(s.target)] }}{% if s.kind == "recheck" %} · advisories re-checked{% endif %}</div></td>
-        <td>{{ result(s) }}</td>
+        <td>{{ result(s) }}{% if reviews.get(s.id) %} {{ review_pill(reviews[s.id]) }}{% endif %}</td>
         <td class="opt small mono">{{ s.ref or "" }} {{ (s.commit_sha or "")[:10] }}</td>
         <td class="small">{{ since(s.finished_at, now) }}</td>
       </tr>

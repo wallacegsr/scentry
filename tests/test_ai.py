@@ -506,3 +506,117 @@ def test_the_page_says_why_a_request_waits(settings):
             "(HTTP 503). Tried 4 times; the next try is in about a minute.") in page
     assert '<span class="v unclear">retrying…</span>' in page
     assert '<span class="v">answering…</span>' in page  # the first model's, not retried
+
+
+def _set_up(session, *slots):
+    for n in slots:
+        state = ai.state_row(session, n)
+        state.configured, state.model, state.provider, state.seen_at = (
+            True, f"model-{n}", "ollama", utcnow())  # fmt: skip
+    session.commit()
+
+
+def _scan(session, target, score=72, **kw):
+    kw = {"status": "done", **kw}
+    scan = Scan(target_id=target.id, ref="main", verdict="C", score=score, complete=True,
+                finished_at=utcnow(), **kw)  # fmt: skip
+    session.add(scan)
+    session.commit()
+    return scan
+
+
+def test_new_scans_are_reviewed_unasked(session):
+    """With SCENTRY_AI_AUTO_REVIEW (or a target's own setting), each newly finished scan
+    gets a review from the models named; one with the same result as a reviewed scan
+    before it doesn't, nor a failed or old one."""
+    _set_up(session, 1, 2)
+    t = Target(name="app", profile="owned", source="https://git.example/me/app.git")
+    session.add(t)
+    session.commit()
+
+    first = _scan(session, t)
+    assert ai.auto_reviews(session, "off") == 0 and first.ai_auto == "off"
+    assert ai.answers(session, "scan", first.id) == []
+
+    second = _scan(session, t)
+    assert ai.auto_reviews(session, "all") == 1 and second.ai_auto == "asked"
+    notes = ai.answers(session, "scan", second.id)
+    assert [(n.slot, n.status, n.requested_by) for n in notes] == [
+        (1, "queued", ai.AUTO_BY), (2, "queued", ai.AUTO_BY)]
+    assert ai.auto_reviews(session, "all") == 0  # each scan is looked at once
+
+    same = _scan(session, t)
+    also_same = _scan(session, t)
+    assert ai.auto_reviews(session, "all") == 0
+    assert (same.ai_auto, also_same.ai_auto) == ("same", "same")
+
+    f = Finding(target_id=t.id, fingerprint="n", scanner="semgrep", rule_id="r", title="New",
+                severity="high", last_seen_scan_id=None)
+    session.add(f)
+    session.commit()
+    new = _scan(session, t)
+    f.opened_scan_id = new.id
+    session.commit()
+    assert ai.auto_reviews(session, "all") == 1 and new.ai_auto == "asked"
+
+    t.ai_review = "2"  # its own choice beats the default
+    worse = _scan(session, t, score=40)
+    assert ai.auto_reviews(session, "off") == 1
+    assert [n.slot for n in ai.answers(session, "scan", worse.id)] == [2]
+    t.ai_review = "3"  # not set up
+    assert ai.auto_reviews(session, "all") == 0
+    t.ai_review = "off"
+    off = _scan(session, t, score=10)
+    assert ai.auto_reviews(session, "all") == 0
+    t.ai_review = None
+    failed = _scan(session, t, status="failed", score=None)
+    old = _scan(session, t, score=5)
+    old.finished_at = utcnow() - datetime.timedelta(days=2)
+    t.ai_review = None
+    session.commit()
+    assert ai.auto_reviews(session, "all") == 0
+    assert (off.ai_auto, failed.ai_auto, old.ai_auto) == ("off", "skip", "stale")
+
+
+def test_scan_lists_mark_the_reviewed_scans(settings):
+    """Lists of scans mark the ones the models reviewed, and those with a review to come;
+    a target's Settings choose which models review its new scans."""
+    from scentry.web.app import create_app
+
+    client = TestClient(create_app(settings), follow_redirects=False)
+    auth = ("admin", "pw")
+    with db.SessionLocal() as session:
+        f = owned_finding(session)
+        tid, sid = f.target_id, f.last_seen_scan_id
+        session.get(Scan, sid).finished_at = utcnow()
+        _set_up(session, 1, 2)
+    assert "AI reviewed" not in client.get("/", auth=auth).text
+
+    with db.SessionLocal() as session:
+        ai.request(session, "scan", sid, tid, "admin", 2)
+    for url in ("/", f"/targets/{tid}", f"/targets/{tid}?tab=scans"):
+        page = client.get(url, auth=auth).text
+        assert 'title="Waiting for model-2">' in page and "review to come" in page, url
+
+    with db.SessionLocal() as session:
+        note = ai.note_for(session, "scan", sid, 2)
+        note.status, note.model, note.finished_at = "done", "model-2", utcnow()
+        note.result = {"overview": "Fine.", "advice": "", "noise": [], "priorities": []}
+        session.commit()
+    for url in ("/", f"/targets/{tid}", f"/targets/{tid}?tab=scans"):
+        page = client.get(url, auth=auth).text
+        assert 'title="Reviewed by model-2">' in page and "AI reviewed" in page, url
+
+    page = client.get(f"/targets/{tid}?tab=settings", auth=auth).text
+    assert 'id="ai-review"' in page and '<option value="">default (nothing)</option>' in page
+    assert '<option value="all" >Every model</option>' in page
+    assert '<option value="2" >model-2</option>' in page
+    r = client.post(f"/targets/{tid}/ai-review", data={"models": "2"}, auth=auth)
+    assert r.status_code == 303 and r.headers["location"].endswith("saved=ai-review#ai-review")
+    page = client.get(f"/targets/{tid}?tab=settings", auth=auth).text
+    assert '<option value="2" selected>model-2</option>' in page
+    assert client.post(f"/targets/{tid}/ai-review", data={"models": "9"},
+                       auth=auth).status_code == 400  # fmt: skip
+    client.post(f"/targets/{tid}/ai-review", data={"models": ""}, auth=auth)
+    with db.SessionLocal() as session:
+        assert session.get(Target, tid).ai_review is None

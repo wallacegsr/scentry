@@ -156,6 +156,8 @@ services:
       SCENTRY_AI_3_BASE_URL: ${SCENTRY_AI_3_BASE_URL:-}
       SCENTRY_AI_3_API_KEY: ${SCENTRY_AI_3_API_KEY:-}
       SCENTRY_AI_3_DAILY_LIMIT: ${SCENTRY_AI_3_DAILY_LIMIT:-50}
+      # Review each new scan unasked: off, all, or a model's number (a target can differ).
+      SCENTRY_AI_AUTO_REVIEW: ${SCENTRY_AI_AUTO_REVIEW:-off}
     # For Ollama (or another model server) on this host.
     extra_hosts: ["host.docker.internal:host-gateway"]
     tmpfs: ["/tmp"]

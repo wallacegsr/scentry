@@ -233,6 +233,12 @@
 {%- else %}<span class="pill accent">{{ icon("spark", 12) }} explained</span>{% endif %}
 {%- endmacro %}
 
+{# A scan in a list: reviewed by the models, or a review to come. `r`: app.reviews_of(). #}
+{% macro review_pill(r) -%}
+{% if r and r[0] == "done" %}<span class="pill accent" title="Reviewed by {{ r[1] }}">{{ icon("spark", 12) }} AI reviewed</span>
+{%- elif r %}<span class="pill" title="Waiting for {{ r[1] }}">{{ icon("spark", 12) }} review to come</span>{% endif %}
+{%- endmacro %}
+
 {# The Export button in a page's header, and the pop-up it opens: what this page shows,
    in each format. `items`: (label, href, what it holds). #}
 {% macro export_button() -%}

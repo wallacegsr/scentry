@@ -225,6 +225,25 @@ def ai_answers(request: Request, session: Session, kind: str, subject_id: int | 
                    ai.agreement(notes) if kind == "finding" else None)  # fmt: skip
 
 
+def reviews_of(session: Session, scans) -> dict[int, tuple[str, str]]:
+    """For a list of scans: which have the models' reviews, as ("done", who) or, while
+    one is still to come, ("waiting", who). Scans without any are left out."""
+    notes = ai.notes_for(session, "scan", (s.id for s in scans))
+    if not notes:
+        return {}
+    states = {m.id: m for m in ai.models(session)}
+    called = ai_providers.names({m.id: (m.model, m.provider) for m in states.values()})
+    marks = {}
+    for scan_id, ns in notes.items():
+        done = [called.get(n.slot) or n.model or "AI" for n in ns if n.status == "done"]
+        waiting = [called[n.slot] for n in ns if n.status in ai.PENDING and n.slot in states]
+        if done:
+            marks[scan_id] = ("done", " and ".join(done))
+        elif waiting:
+            marks[scan_id] = ("waiting", " and ".join(waiting))
+    return marks
+
+
 def answering(names: list[str]) -> str:
     """The refresh notice while models answer: "Claude and qwen3.5:9b are answering"."""
     names = list(dict.fromkeys(names)) or ["AI"]
@@ -829,8 +848,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                       TABS[category(s.target)]])  # fmt: skip
         state = services(session, now)
         return page(request, session, "overview.html", tab="overview", summary=summary,
-                    flag=flag, recent=recent, state=state, now=now, user=user,
-                    category=category)  # fmt: skip
+                    flag=flag, recent=recent, reviews=reviews_of(session, recent.rows),
+                    state=state, now=now, user=user, category=category)  # fmt: skip
 
     @app.get("/ha")
     def tab_ha(request: Request, error: str = "", session: Session = session_dep,
@@ -1240,6 +1259,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     rule_groups=by_rule(table.rows) if on_findings and look == "rules" else [],
                     ai_said={i: a for i, ns in notes.items() if (a := ai.agreement(ns))},
                     reviewed=reviewed, review=review,
+                    reviews=reviews_of(session, target.scans[:50]),
+                    ai_auto_default=(st.auto_review if (st := session.get(AiState, 1)) else "off"),
                     app=app_info, app_scan=shown,
                     picking=status == "open", ticked=params.get("select") == "all",
                     tick_all=f"?{urlencode([*unticked, ('select', 'all')])}#findings",
@@ -1380,6 +1401,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         target.interval_hours = interval(interval_hours)
         session.commit()
         return RedirectResponse(target_tab(target_id, "settings", "rescans", "#rescans"), 303)
+
+    @app.post("/targets/{target_id}/ai-review")
+    def target_ai_review(target_id: int, models: str = Form(""),
+                         session: Session = session_dep, user: str = user_dep):  # fmt: skip
+        """Which models review each new scan unasked: off, all, one, or the default."""
+        target = get_target(session, target_id)
+        if models not in ("", *ai.AUTO_CHOICES):
+            raise HTTPException(400)
+        target.ai_review = models or None
+        session.commit()
+        return RedirectResponse(target_tab(target_id, "settings", "ai-review", "#ai-review"), 303)
 
     @app.post("/targets/{target_id}/notify")
     def target_notify(

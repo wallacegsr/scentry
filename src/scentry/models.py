@@ -71,6 +71,10 @@ class Target(Base):
     head_checked_at: Mapped[datetime.datetime | None] = mapped_column(default=None)
     head_error: Mapped[str | None] = mapped_column(Text, default=None)
 
+    # Which models review each new scan of it, unasked: "off", "all", or a model's slot
+    # ("1", "2", "3"). None: SCENTRY_AI_AUTO_REVIEW, as the ai service says (AiState 1).
+    ai_review: Mapped[str | None] = mapped_column(String(10), default=None)
+
     @property
     def update_offered(self) -> bool:
         return bool(
@@ -127,6 +131,10 @@ class Scan(Base):
     # Set by the notifier once it has looked at a finished scan: "sent", "quiet"
     # (nothing worth a message), or "stale" (finished too long ago to announce).
     notice: Mapped[str | None] = mapped_column(String(10), default=None, index=True)
+    # Set by the ai service once it has looked at a finished scan for a review it wasn't
+    # asked for (Target.ai_review): "asked", "same" (as the scan before, which has one),
+    # "off", "skip" (nothing to review) or "stale" (finished too long ago).
+    ai_auto: Mapped[str | None] = mapped_column(String(10), default=None, index=True)
 
     # "scan", or "recheck": made by asking OSV again about an earlier scan's packages
     # (recheck_of) after its advisories changed. Its code wasn't fetched again.
@@ -317,6 +325,9 @@ class AiState(Base):
     provider: Mapped[str | None] = mapped_column(String(20), default=None)  # anthropic...
     model: Mapped[str | None] = mapped_column(String(100), default=None)
     daily_limit: Mapped[int] = mapped_column(default=0)  # 0: none
+    # Slot 1's row: SCENTRY_AI_AUTO_REVIEW, the models that review each new scan unasked
+    # ("off", "all", "1", "2", "3") unless a target says otherwise. Shown in the portal.
+    auto_review: Mapped[str] = mapped_column(String(10), default="off", server_default="off")
     day: Mapped[str | None] = mapped_column(String(10), default=None)  # UTC date of `used`
     used: Mapped[int] = mapped_column(default=0)  # requests sent that day
     seen_at: Mapped[datetime.datetime | None] = mapped_column(default=None)  # heartbeat

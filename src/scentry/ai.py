@@ -430,6 +430,92 @@ def run_once(session: Session, provider: Provider, settings: Settings,
     return "done"
 
 
+AUTO_STALE = datetime.timedelta(hours=24)  # an older scan isn't reviewed unasked
+AUTO_SECONDS = 30  # how often the service looks for new scans to review
+AUTO_BY = "Scentry, after the scan"  # the request's asked-by
+AUTO_CHOICES = ("off", "all", "1", "2", "3")
+
+
+def _judged(scan: Scan) -> bool:
+    """A finished scan with a result to review: a score, and for an app the readings."""
+    if scan.status != "done" or scan.score is None:
+        return False
+    return scan.target.profile != "ha" or readings.valid(scan.readings)
+
+
+def _unchanged(session: Session, scan: Scan, before: Scan) -> bool:
+    """Whether a scan found what the one before it did: the same result, nothing new
+    opened, nothing fixed since."""
+    if (scan.score, scan.verdict, scan.complete) != (before.score, before.verdict,
+                                                     before.complete):  # fmt: skip
+        return False
+    if scan.target.profile == "ha" and scan.readings != before.readings:
+        return False
+    opened = session.scalar(select(Finding.id).where(
+        Finding.target_id == scan.target_id, Finding.opened_scan_id == scan.id).limit(1))
+    fixed = session.scalar(select(Finding.id).where(
+        Finding.target_id == scan.target_id, Finding.status == "fixed",
+        Finding.last_seen_scan_id == before.id).limit(1))  # fmt: skip
+    return opened is None and fixed is None
+
+
+def auto_slots(choice: str | None, default: str, set_up: list[int]) -> list[int]:
+    """The models to review a target's new scans: its own choice, else the default."""
+    choice = choice if choice in AUTO_CHOICES else default
+    if choice == "all":
+        return list(set_up)
+    return [int(choice)] if choice.isdigit() and int(choice) in set_up else []
+
+
+def auto_reviews(session: Session, default: str, now: datetime.datetime | None = None) -> int:
+    """Ask for a review of each newly finished scan whose target wants one, from the
+    models it names. A scan with the same result as the one before it (of the same
+    version), which has a review, isn't reviewed again: a weekly rescan of unchanged
+    code would use up the day's answers on the same thing. Returns how many asked."""
+    now = now or utcnow()
+    set_up = [m.id for m in models(session)]
+    asked = 0
+    for scan in session.scalars(select(Scan).where(Scan.status.in_(("done", "failed")),
+                                                   Scan.ai_auto.is_(None))
+                                .order_by(Scan.id)).all():  # fmt: skip
+        if (scan.finished_at or scan.queued_at) < now - AUTO_STALE:
+            scan.ai_auto = "stale"
+            continue
+        slots = auto_slots(scan.target.ai_review, default, set_up)
+        if not slots:
+            scan.ai_auto = "off"
+            continue
+        if scan.kind != "scan" or not _judged(scan):
+            scan.ai_auto = "skip"
+            continue
+        q = select(Scan).where(Scan.target_id == scan.target_id, Scan.id < scan.id,
+                               Scan.status == "done", Scan.kind == "scan")
+        if scan.target.profile == "ha":
+            q = q.where(Scan.ref == scan.ref)  # an offered update is another version
+        # The scans before it with the same result, back to the last change: reviewed?
+        had: set[int] = set()
+        later = scan
+        for before in session.scalars(q.order_by(Scan.id.desc()).limit(20)):
+            if not _judged(before):
+                continue
+            if not _unchanged(session, later, before):
+                break
+            had |= {n.slot for n in answers(session, "scan", before.id)
+                    if n.status == "done" or n.status in PENDING}
+            later = before
+        if set(slots) <= had:
+            scan.ai_auto = "same"
+            continue
+        for slot in slots:
+            request(session, "scan", scan.id, scan.target_id, AUTO_BY, slot)
+        scan.ai_auto = "asked"
+        asked += 1
+        log.info("asked for a review of scan %s (%s) from model %s", scan.id,
+                 scan.target.name, ", ".join(map(str, slots)))  # fmt: skip
+    session.commit()
+    return asked
+
+
 def _work(slot: int, provider: Provider, settings: Settings) -> None:
     """One model's requests, one at a time, for as long as the service runs."""
     while True:
@@ -459,6 +545,8 @@ def start(settings: Settings) -> list[tuple[int, Provider]]:
             state.configured, state.provider = provider is not None, setup.provider or None
             state.model, state.seen_at = (provider.model if provider else None), utcnow()
             state.daily_limit = setup.daily_limit
+            if n == 1:
+                state.auto_review = settings.ai_auto_review  # for the portal to show
             # A fresh start that passes the check clears an old problem from the System tab.
             state.error, state.error_at = problem, (utcnow() if problem else None)
             session.commit()
@@ -488,4 +576,12 @@ def main(settings: Settings | None = None) -> None:
     for w in workers:
         w.start()
     while True:  # stay up (quietly when off, so a stack with this service unused is healthy)
-        time.sleep(3600)
+        if not on:
+            time.sleep(3600)
+            continue
+        try:
+            with db.SessionLocal() as session:
+                auto_reviews(session, settings.ai_auto_review)
+        except Exception:
+            log.exception("couldn't look for new scans to review")
+        time.sleep(AUTO_SECONDS)

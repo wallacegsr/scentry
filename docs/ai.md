@@ -18,6 +18,7 @@ replaces one.
 
 - [Choosing a model](#choosing-a-model)
 - [More than one model](#more-than-one-model)
+- [Reviewing each new scan](#reviewing-each-new-scan)
 - [Limits and retries](#limits-and-retries)
 - [Text planted in scanned code](#text-planted-in-scanned-code)
 - [Which local model](#which-local-model)
@@ -63,6 +64,22 @@ shown, says what each one made of it (*looks real*, *probably harmless*, *can't 
 and where they differ the finding is marked *models disagree*, on its page and in the
 target's list of findings. That is the one worth reading closely. A scan's reviews get a
 tab per model too.
+
+## Reviewing each new scan
+
+A scan can be reviewed as soon as it finishes, without anyone pressing **Review**. Set
+`SCENTRY_AI_AUTO_REVIEW` to `all` (every model set up) or a model's number (`1`, `2` or
+`3`); it is `off` unless set. A target's **Settings** tab has **AI review**, to choose
+differently for that one: a model, every model, nothing, or the default.
+
+A scan whose result is the same as the one before it (of the same version, for an app),
+which was reviewed, isn't reviewed again: a weekly rescan of code that hasn't changed
+would otherwise use up the day's answers on the same thing. A scan that failed, or an
+advisory re-check, isn't reviewed either. Scans that finished before this was turned on
+aren't reviewed.
+
+Lists of scans mark the ones reviewed (**AI reviewed**; the models are named when you
+point at it), and the ones with a review still to come.
 
 ## Limits and retries
 

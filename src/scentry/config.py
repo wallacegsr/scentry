@@ -130,6 +130,10 @@ class Settings(BaseSettings):
     ai_3_base_url: str = ""
     ai_3_api_key: str = ""
     ai_3_daily_limit: int = 50
+    # Review each new scan without being asked: "off", "all" (every model set up), or one
+    # model, by its number (1, 2, 3). A target can say otherwise in its settings. A scan
+    # whose result is the same as the one before, which was reviewed, isn't reviewed again.
+    ai_auto_review: Literal["off", "all", "1", "2", "3"] = "off"
 
     # --- the log (System > Log in the portal) ------------------------------------------
     # Each service also keeps its messages in the database, to search in one place. The
