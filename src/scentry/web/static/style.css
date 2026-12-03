@@ -478,6 +478,7 @@ ul.finding-cards { list-style: none; margin: 0; padding: 16px 18px; display: gri
 .finding-card:hover { border-color: var(--line-strong); box-shadow: var(--shadow); }
 .finding-card a.row-link::after { content: ""; position: absolute; inset: 0; }
 .finding-card .above { position: relative; z-index: 1; }
+.finding-card a.name { overflow-wrap: anywhere; }  /* a rule id as the title has no spaces */
 .finding-card .sub { color: var(--muted); font-size: 0.8rem; overflow-wrap: anywhere; }
 .fc-top { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 4px; }
 .fc-top input { width: 18px; height: 18px; margin: 0 4px 0 0; accent-color: var(--accent); }
