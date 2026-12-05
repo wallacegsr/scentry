@@ -52,6 +52,7 @@ def finding_dict(f: Finding) -> dict[str, Any]:
         "message": f.message,
         "severity": f.severity,
         "category": f.category,
+        "confidence": f.confidence,  # the scanner's own: high, medium, low, or null
         "file": f.file,
         "line": f.line,
         "evidence": f.evidence,
@@ -207,6 +208,8 @@ def sarif(session: Session, target: Target) -> dict[str, Any]:
             "properties": {"severity": f.severity, "scanner": f.scanner,
                            "first_seen_at": _iso(f.first_seen_at)},
         }  # fmt: skip
+        if f.confidence:
+            result["properties"]["confidence"] = f.confidence
         if f.file:
             location: dict[str, Any] = {"artifactLocation": {"uri": f.file}}
             if f.line and f.line > 0:
@@ -237,7 +240,8 @@ def sarif(session: Session, target: Target) -> dict[str, Any]:
 
 CSV_COLUMNS = ("target", "profile", "source", "scanner", "rule_id", "severity", "title",
                "file", "line", "status", "first_seen_at", "last_seen_at", "fixed_at",
-               "suppression_reason", "suppression_note", "suppressed_until", "message")  # fmt: skip
+               "suppression_reason", "suppression_note", "suppressed_until", "message",
+               "confidence")  # fmt: skip
 
 
 def _cell(value: object) -> str:
@@ -266,6 +270,7 @@ def findings_csv(session: Session, status: str | None = None,
             t.name, t.profile, t.source, f.scanner, f.rule_id, f.severity, f.title, f.file,
             f.line, f.status, _iso(f.first_seen_at), _iso(f.last_seen_at), _iso(f.fixed_at),
             f.suppression_reason, f.suppression_note, _iso(f.suppressed_until), f.message,
+            f.confidence,
         )])  # fmt: skip
     return out.getvalue()
 
@@ -374,6 +379,8 @@ def finding_markdown(f: Finding, scan: Scan | None, explanation: AiNote | None =
     where = f"{f.file}:{f.line}" if f.file and f.line else f.file or ""
     facts = [f"**Severity:** {md_text(f.severity)}",
              f"**Found by:** {md_text(f.scanner)}, rule {md_code(f.rule_id)}"]  # fmt: skip
+    if f.confidence:
+        facts.append(f"**{md_text(f.scanner)}'s confidence:** {md_text(f.confidence)}")
     if where:
         facts.append("**Where:** " + (f"[{md_code(where)}]({link})" if link else md_code(where)))
     if scan and (scan.ref or scan.commit_sha):

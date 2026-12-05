@@ -184,6 +184,9 @@ class Finding(Base):
     file: Mapped[str | None] = mapped_column(String(1000), default=None)
     line: Mapped[int | None] = mapped_column(default=None)
     evidence: Mapped[str | None] = mapped_column(Text, default=None)  # untrusted text
+    # How sure the scanner is that its rule found a real problem: "high", "medium" or
+    # "low", in its own words (Semgrep, Bandit, zizmor). None: it doesn't say.
+    confidence: Mapped[str | None] = mapped_column(String(10), default=None)
     # A known vulnerability's ids, grouped per vulnerability, and its package (RawFinding).
     vulns: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
     # Reports only vulnerabilities that finding already reports (another scanner, or

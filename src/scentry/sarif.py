@@ -107,6 +107,27 @@ def _severity(result: dict, rule: dict, floor: str | None) -> str:
     return sev
 
 
+CONFIDENCES = ("high", "medium", "low")
+_CONFIDENCE_TAG = re.compile(r"(high|medium|low) confidence", re.IGNORECASE)
+
+
+def _confidence(result: dict, rule: dict) -> str | None:
+    """How sure the scanner is of this result, where it says: Bandit and zizmor on each
+    result, Semgrep as a tag on the rule ("LOW CONFIDENCE"). Semgrep's "precision" isn't
+    used: it says "very-high" for rules that don't set one, low-confidence ones too."""
+    props = result.get("properties")
+    props = props if isinstance(props, dict) else {}
+    for key in ("issue_confidence", "zizmor/confidence"):
+        value = props.get(key)
+        if isinstance(value, str) and value.strip().lower() in CONFIDENCES:
+            return value.strip().lower()
+    tags = (rule.get("properties") or {}).get("tags") if isinstance(rule, dict) else None
+    for tag in tags if isinstance(tags, list) else []:
+        if isinstance(tag, str) and (m := _CONFIDENCE_TAG.fullmatch(tag.strip())):
+            return m[1].lower()
+    return None
+
+
 def _line_from(tree: Path | None, file: str | None, line: int | None) -> str:
     """The source line a finding points at, if it is safely inside the tree."""
     if not (tree and file and line):
@@ -192,6 +213,7 @@ def parse(
                     line=line,
                     evidence=evidence(snippet or _line_from(tree, file, line)) or None,
                     fingerprint_hint=hint,
+                    confidence=_confidence(res, rule),
                     vulns=vuln,
                     details=details,
                 )

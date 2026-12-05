@@ -1223,7 +1223,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                             "last": lambda f: f.last_seen_at},
                      desc_first=("seen", "last"),
                      text=lambda f: [f.title, f.scanner, f.rule_id, f.file, f.severity,
-                                     f.message, f.suppression_note])  # fmt: skip
+                                     f.message, f.suppression_note,
+                                     f"{f.confidence} confidence" if f.confidence
+                                     else None])  # fmt: skip
         why_table = view(params, why or [], prefix="why_", anchor="grade",
                          default="points", default_desc=True,
                          desc_first=("points", "places"),

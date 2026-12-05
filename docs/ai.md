@@ -10,11 +10,21 @@ Optional. Set up a model and two buttons appear, named after it:
   at first, the ones that are probably noise, and what to do next: the fixes that
   matter in your code, or whether an integration looks fine to install or keep.
 
-Nothing is sent until someone presses one. The model is then sent what the scanners
-recorded: titles, rule ids, messages, file paths, vulnerability ids, the verdict, and
-the short excerpts of code kept as evidence (a few lines each). Never a checkout, a
-token or a password. Answers stay on the page they were asked from; **Ask again**
-replaces one.
+Nothing is sent until someone presses one, or a new scan is
+[reviewed on its own](#reviewing-each-new-scan). The model is then sent what the
+scanners recorded: titles, rule ids, messages, file paths, vulnerability ids, how sure
+the scanner is of its rule, the verdict, and the short excerpts of code kept as evidence
+(a few lines each). Never a checkout, a token or a password. Answers stay on the page
+they were asked from; **Ask again** replaces one.
+
+A scan's review gets the findings listed by rule, as the score counts them: a rule found
+in 600 generated pages is one entry, with how many places, which folders, and a couple
+of examples in full. A dependency's known vulnerabilities are listed together, after the
+code's own findings, so a lockfile's hundred advisories can't crowd out a single problem
+in the code. Past the first few dozen, each rule gets a line. The review is also told
+how the score is worked out and what it comes from, what you have suppressed, and that
+noise is quieted by suppressing a rule in some files in Scentry, not with the
+repository's own ignore files.
 
 - [Choosing a model](#choosing-a-model)
 - [More than one model](#more-than-one-model)

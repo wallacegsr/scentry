@@ -131,7 +131,7 @@ def test_a_scan_is_reviewed(session, settings):
                           "network": "home", "barkley": "0.15.0"})  # fmt: skip
     session.add(scan)
     session.flush()
-    for i in range(ai.MAX_FINDINGS + 3):
+    for i in range(ai.DETAILED + 3):
         session.add(Finding(target_id=t.id, fingerprint=str(i), scanner="barkley",
                             rule_id=f"r{i}", title=f"Problem {i}", severity="low",
                             last_seen_scan_id=scan.id))  # fmt: skip
@@ -159,7 +159,10 @@ def test_a_scan_is_reviewed(session, settings):
     assert "Capability score 74 of 100: what the code openly uses" in text
     assert "Not every scanner finished" in text
     assert "trivy: error, timed out" in text
-    assert f"Findings: {ai.MAX_FINDINGS + 4}, the {ai.MAX_FINDINGS} most severe listed" in text
+    assert f"Open findings: {ai.DETAILED + 4}, under {ai.DETAILED + 4} rules." in text
+    assert f"In the code and its files: {ai.DETAILED + 4} rules." in text
+    assert "The rest, a line each:\n- [low] Problem " in text  # past the ones described in full
+    assert "How the score is worked out" not in text  # an app isn't graded by findings
     assert text.index("Sends your tokens away") < text.index("Problem 0")  # severest first
     assert "Fixed long ago" not in text
 
@@ -620,3 +623,72 @@ def test_scan_lists_mark_the_reviewed_scans(settings):
     client.post(f"/targets/{tid}/ai-review", data={"models": ""}, auth=auth)
     with db.SessionLocal() as session:
         assert session.get(Target, tid).ai_review is None
+
+
+def test_a_scan_review_lists_findings_by_rule(session):
+    """A rule found in hundreds of files is one entry, with where it is and a couple of
+    examples, so it can't crowd out the rest; the review is told what the score comes
+    from, what the person suppressed, and how Scentry quiets noise."""
+    t = Target(name="site", profile="owned", source="https://git.example/them/site.git",
+               mine=False)
+    session.add(t)
+    session.flush()
+    scan = Scan(target_id=t.id, status="done", ref="main", verdict="F", score=0, complete=True)
+    session.add(scan)
+    session.flush()
+
+    def add(n, **kw):
+        kw = {"scanner": "semgrep", "severity": "medium", "title": "T", "rule_id": "r", **kw}
+        session.add(Finding(target_id=t.id, fingerprint=str(n), last_seen_scan_id=scan.id, **kw))
+
+    n = 0
+    for page in range(300):
+        n += 1
+        add(n, scanner="gitleaks", rule_id="generic-api-key", severity="high",
+            title="Generic API key", file=f"docs/blog/p{page}/index.html", line=57,
+            evidence="REDACTED")
+    n += 1
+    add(n, scanner="gitleaks", rule_id="generic-api-key", severity="high",
+        title="Generic API key", file="blog/src/_includes/base.njk", line=71)
+    for crit in ("CVE-1", "CVE-2"):
+        n += 1
+        add(n, scanner="osv-scanner", rule_id=crit, severity="critical",
+            title=f"{crit}: remote code execution", file="package-lock.json",
+            vulns={"package": "remotion", "groups": [[crit]]},
+            message=f"Package 'remotion@4.0.286' is vulnerable to '{crit}'.")
+    n += 1
+    add(n, scanner="osv-scanner", rule_id="CVE-3", severity="high", title="CVE-3: a DoS",
+        file="blog/package-lock.json", vulns={"package": "tar", "groups": [["CVE-3"]]})
+    n += 1
+    add(n, rule_id="gcm-no-tag-length", severity="high", title="GCM without a tag length",
+        file="src/core/secrets.ts", line=69, message="Set authTagLength.")
+    for i in range(5):
+        n += 1
+        add(n, rule_id="noisy", status="suppressed", file=f"docs/x{i}.html",
+            suppression_reason="false_positive", suppression_note="A favicon link.")
+    session.commit()
+
+    text, _ = ai.scan_prompt(session, scan)
+    assert "someone else's repository" in text
+    assert "Open findings: 305, under 5 rules." in text
+    assert "critical 25, high 10, medium 3, low 1" in text
+    assert ("Points taken off, by severity: 2 critical rules, 50 points; 3 high rules, 30 "
+            "points; 80 in all.") in text  # fmt: skip
+    assert "Secrets are redacted" in text
+    # Severest first; the secret is one rule, with its count and folders, not 301 entries.
+    assert text.index("Generic API key") < text.index("GCM")
+    # A package's vulnerabilities are one entry, after the code's.
+    assert ("Vulnerable dependencies: 2 packages.\n\nDependency: remotion (remotion@4.0.286)\n"
+            "2 known vulnerabilities, the worst critical; costs the score 50 points\n"
+            "Named in: package-lock.json\n- [critical] CVE-1: remote code execution") in text
+    assert "Dependency: tar\n1 known vulnerability, the worst high" in text
+    assert text.index("GCM") < text.index("Dependency: remotion") < text.index("Dependency: tar")
+    assert text.count("Rule: [high] Generic API key") == 1
+    assert "Found in 301 places, in 301 files; costs the score 10 points" in text
+    assert "Folders: docs/blog/ (300), blog/src/ (1)\n" in text
+    assert text.count("Finding: [high] Generic API key") == ai.EXAMPLES
+    assert "Location: src/core/secrets.ts:69" in text and "Message: Set authTagLength." in text
+    assert ("Suppressed by the person, so not counted: 5 findings under 1 rule." in text
+            and "5 places, as false_positive: A favicon link." in text)  # fmt: skip
+    assert "Scentry doesn't honour a repository's own ignore files" in text
+    assert "docs/blog/**" in text

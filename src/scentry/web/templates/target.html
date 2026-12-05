@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import icon, ai_answers, ai_pill, review_pill, choice, result, sev, since, when, th, search, modal_head, export_button, export_dialog, look_switch, sort_by %}
+{% from "_macros.html" import icon, ai_answers, ai_pill, review_pill, confidence, choice, result, sev, since, when, th, search, modal_head, export_button, export_dialog, look_switch, sort_by %}
 {% from "_app.html" import sections, popularity %}
 {% block title %}{{ target.name }} · Scentry{% endblock %}
 {% block main %}
@@ -189,6 +189,7 @@
         <span class="rg-head">{{ sev(g.severity) }}<span class="name">{{ r.title if r else g.title }}</span>
           <span class="rg-count">{{ n }} {{ "place" if n == 1 else "places" }}</span></span>
         <span class="sub">{{ g.scanner }}: {{ g.rule_id }}
+          {%- if g.rows[0].confidence == "low" %} · {{ confidence(g.rows[0]) }}{% endif %}
           {%- if n_said.explained %} · <span class="pill accent">{{ icon("spark", 12) }} {{ n_said.explained }} explained</span>{% endif %}
           {%- if n_said.disagree %} <span class="pill warn">{{ n_said.disagree }} disputed</span>{% endif %}</span>
       </summary>
@@ -227,6 +228,7 @@
         {{ sev(f.severity) }}
         {% if r and r.chip %}<span class="tag">{{ r.chip }}</span>{% endif %}
         {% if f.same_as is not none %}<span class="pill">same vulnerability</span>{% endif %}
+        {{ confidence(f) }}
         {% if ai_said.get(f.id) %}{{ ai_pill(ai_said[f.id]) }}{% endif %}
       </div>
       <a class="row-link name" href="/findings/{{ f.id }}">{{ r.title if r else f.title }}</a>
@@ -263,6 +265,7 @@
         <td><a class="row-link name" href="/findings/{{ f.id }}">{{ f.title }}</a>
           <div class="sub">{{ f.rule_id }}
             {%- if f.same_as is not none %} · <span class="pill">same vulnerability</span>{% endif %}
+            {%- if f.confidence == "low" %} · {{ confidence(f) }}{% endif %}
             {%- if ai_said.get(f.id) %} · {{ ai_pill(ai_said[f.id]) }}{% endif %}
             {%- if f.status == "suppressed" %} · {{ (f.suppression_reason or "")|replace("_", " ") }}: {{ f.suppression_note }}
             {%- if rules.get(f.rule_suppression_id) %} · the rule, in <span class="mono">{{ rules[f.rule_suppression_id].pattern }}</span>{% endif %}{% endif %}</div></td>

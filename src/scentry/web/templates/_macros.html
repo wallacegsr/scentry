@@ -233,6 +233,13 @@
 {%- else %}<span class="pill accent">{{ icon("spark", 12) }} explained</span>{% endif %}
 {%- endmacro %}
 
+{# How sure the scanner is of a finding, in its own words. In a list only "low" is
+   shown, the one worth knowing at a glance; `every` shows medium and high too. #}
+{% macro confidence(f, every=false) -%}
+{% if f.confidence == "low" %}<span class="pill" title="{{ f.scanner }} rates this rule low confidence: what it flags is often fine">low confidence</span>
+{%- elif every and f.confidence %}<span class="pill" title="{{ f.scanner }} rates this rule {{ f.confidence }} confidence">{{ f.confidence }} confidence</span>{% endif %}
+{%- endmacro %}
+
 {# A scan in a list: reviewed by the models, or a review to come. `r`: app.reviews_of(). #}
 {% macro review_pill(r) -%}
 {% if r and r[0] == "done" %}<span class="pill accent" title="Reviewed by {{ r[1] }}">{{ icon("spark", 12) }} AI reviewed</span>

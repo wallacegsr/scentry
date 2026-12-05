@@ -149,7 +149,7 @@ def reconcile(
                 opened.append(f)
             f.title, f.message, f.severity = raw.title, raw.message, raw.severity
             f.category, f.file, f.line, f.evidence = raw.category, raw.file, raw.line, raw.evidence
-            f.vulns, f.details = raw.vulns, raw.details
+            f.vulns, f.details, f.confidence = raw.vulns, raw.details, raw.confidence
             f.last_seen_at, f.last_seen_scan_id = now, scan.id
 
     for f in opened:  # not announced, not counted: a rule suppression covers it

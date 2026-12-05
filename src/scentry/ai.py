@@ -14,18 +14,21 @@ off and named as data, and the portal shows every answer as the model's, possibl
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import datetime
 import logging
+import posixpath
 import re
 import threading
 import time
+from collections import Counter
 from collections.abc import Iterator
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from scentry import ai_providers, db, logs, readings
+from scentry import ai_providers, db, findings, logs, readings, sarif
 from scentry.ai_providers import AiError, Provider, Retry
 from scentry.config import Settings, get_settings
 from scentry.models import (
@@ -48,7 +51,17 @@ LOOP_SECONDS = 3
 RETRY_SECONDS = 60  # after an overloaded or unreachable API
 MAX_TRIES = 30  # then the request is given up: about half an hour of an API that's down
 BEAT_SECONDS = 30  # while a model answers, the service says it's alive this often
-MAX_FINDINGS = 60  # in a scan review; the most severe first
+# A scan review lists the findings by rule, the worst and most widespread first: one rule
+# found in hundreds of files is one line, so a few noisy rules can't crowd out the rest.
+DETAILED = 25  # rules described in full, the worst first
+EXAMPLE_RULES = 15  # of those, the first few show findings in full
+EXAMPLES = 2  # findings shown in full for each, from different folders
+DETAILED_PACKAGES = 10  # vulnerable dependencies described in full
+BRIEF = 60  # the rest of each, a line each, up to this many
+FOLDERS = 4  # folders named for each rule
+ROLL_UP = 8  # folders are taken up to their parents until there are no more than this
+PACKAGE_VULNS = 8  # a vulnerable package's vulnerabilities named
+MAX_SUPPRESSED = 10  # suppressed rules listed
 MESSAGE_CHARS = 800
 EVIDENCE_CHARS = 1500
 
@@ -126,15 +139,22 @@ For someone else's code or an add-on: whether it matters, and what they can do
 (update, wait for a fix, ask the\
 author, avoid it)."""
 
-SCAN_ASK = """Review this scan as a whole. Answer with:
-overview: how worrying the result is and why, in 2 to 5 sentences.
-priorities: up to 5 findings to look at first, most important first; title names the \
-finding as listed, why says what makes it matter.
-noise: up to 5 findings that are probably false positives or harmless here, with why; \
-empty if none stand out.
+SCAN_ASK = """Review this scan as a whole. The findings are listed by rule: one rule \
+may be found in many places, and costs the score once however many. Answer with:
+overview: how worrying the result is and why, in 2 to 5 sentences. Say what the score \
+comes from, as the material's breakdown shows it.
+priorities: up to 5 findings or rules to look at first, most important first; title \
+names the rule or finding as listed, why says what makes it matter.
+noise: up to 5 rules or findings that are probably false positives or harmless here, \
+with why; empty if none stand out. A rule its scanner rates low confidence often flags \
+code that is fine, but judge it by the evidence.
 advice: what to do next, in 1 to 4 sentences. For their own code: the fixes that matter \
-most. For someone else's code or an add-on: whether it looks fine to use, install or
-keep, or what to watch for."""
+most. For someone else's code or an add-on: whether it looks fine to use, install or \
+keep, or what to watch for. Scentry doesn't honour a repository's own ignore files, \
+allowlists or ignore comments, so don't suggest those: to quiet a finding, or a rule in \
+some files, the person suppresses it in Scentry with a reason, and suppressed findings \
+don't count toward the score. When you suggest that, name the rule and the files, as a \
+path pattern such as docs/blog/** ."""
 
 
 # --- for the portal -------------------------------------------------------------------------
@@ -253,6 +273,8 @@ def _finding_lines(f: Finding, *, evidence: int) -> list[str]:
              f"Scanner and rule: {f.scanner}, {clean(f.rule_id, 300)}"]  # fmt: skip
     if f.category:
         lines.append(f"Category: {clean(f.category, 50)}")
+    if f.confidence:
+        lines.append(f"The scanner's confidence in this rule: {f.confidence}")
     if where:
         lines.append(f"Location: {clean(where, 500)}")
     if f.vulns and f.vulns.get("groups"):
@@ -308,16 +330,238 @@ def scan_prompt(session: Session, scan: Scan) -> tuple[str, dict]:
 
     found = session.scalars(select(Finding).where(
         Finding.target_id == target.id, Finding.last_seen_scan_id == scan.id,
-        Finding.status != "fixed")).all()  # fmt: skip
-    found = sorted(found, key=lambda f: (f.same_as is not None, f.status != "open",
-                                         SEVERITY_RANK.get(f.severity, 9), f.id))  # fmt: skip
-    material.append(f"Findings: {len(found)}" + (f", the {MAX_FINDINGS} most severe listed"
-                                                 if len(found) > MAX_FINDINGS else ""))
-    for f in found[:MAX_FINDINGS]:
-        material.append("")
-        material.extend(_finding_lines(f, evidence=300))
+        Finding.status != "fixed").order_by(Finding.id)).all()  # fmt: skip
+    material.extend(_by_rule(found, scored=target.profile != "ha"))
     text = "<material>\n" + "\n".join(material) + "\n</material>\n\n" + SCAN_ASK
     return text, SCAN_SCHEMA
+
+
+def _folders(found: list[Finding]) -> str:
+    """Where a rule's findings are, by folder: "docs/blog/ (661), test/ (3)". Folders
+    are taken up to their parents until only a few are left: a generated site's pages,
+    each in a folder of its own, are all under docs/blog/."""
+    dirs = [posixpath.dirname(f.file).split("/") for f in found if f.file]
+    deepest = max((len(d) for d in dirs), default=1)
+    for depth in range(deepest, 0, -1):
+        where = Counter("/".join(d[:depth]) + "/" if d != [""] else "the top folder"
+                        for d in dirs)  # fmt: skip
+        if len(where) <= ROLL_UP:
+            break
+    shown = [f"{clean(d, 120)} ({n})" for d, n in where.most_common(FOLDERS)]
+    if len(where) > FOLDERS:
+        shown.append(f"{len(where) - FOLDERS} more folders")
+    return ", ".join(shown)
+
+
+def _examples(found: list[Finding]) -> list[Finding]:
+    """A rule's findings to show in full: from different folders, where there are some."""
+    seen, picked = set(), []
+    for f in found:
+        folder = posixpath.dirname(f.file or "")
+        if folder not in seen:
+            seen.add(folder)
+            picked.append(f)
+        if len(picked) == EXAMPLES:
+            break
+    return picked
+
+
+_PACKAGE_AT = re.compile(r"Package '([^']{1,200})'")
+
+
+def _confidence(found: list[Finding]) -> str | None:
+    """A rule's confidence, as its scanner rates it: the lowest its findings have."""
+    rated = [f.confidence for f in found if f.confidence in sarif.CONFIDENCES]
+    return max(rated, key=sarif.CONFIDENCES.index) if rated else None
+
+
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+def _vulns(n: int) -> str:
+    return f"{n} known vulnerabilit{'y' if n == 1 else 'ies'}"
+
+
+@dataclasses.dataclass
+class _Entry:
+    """One line of a scan review's list: a rule's findings, or a vulnerable package's
+    (each of its vulnerabilities is a rule of its own, as the score counts them)."""
+
+    issues: list[findings.Issue]
+    groups: list[list[Finding]]  # each issue's open findings
+    package: str | None = None
+
+    @property
+    def severity(self) -> str:
+        return min((i.severity for i in self.issues), key=lambda s: SEVERITY_RANK.get(s, 9))
+
+    @property
+    def size(self) -> int:
+        return len(self.issues) if self.package else self.issues[0].count
+
+    @property
+    def cost(self) -> int:
+        return sum(i.deduction for i in self.issues)
+
+    @property
+    def found(self) -> list[Finding]:
+        return [f for g in self.groups for f in g]
+
+
+def _entries(issues: list[findings.Issue], by_rule: dict) -> tuple[list[_Entry], list[_Entry]]:
+    """The rules to list, and the vulnerable dependencies (a package's vulnerabilities
+    together), each worst first: the most severe, then the most widespread. Apart, so a
+    lockfile's hundred advisories can't push a single real problem in the code out."""
+    rules: list[_Entry] = []
+    packages: dict[str, _Entry] = {}
+    for issue in issues:
+        group = by_rule.get((issue.scanner, issue.rule_id), [])
+        pkg = next(((f.vulns or {}).get("package") for f in group
+                    if (f.vulns or {}).get("package")), None)  # fmt: skip
+        if pkg:
+            entry = packages.setdefault(str(pkg), _Entry([], [], str(pkg)))
+            entry.issues.append(issue)
+            entry.groups.append(group)
+        else:
+            rules.append(_Entry([issue], [group]))
+
+    def worst(e: _Entry) -> tuple:
+        return SEVERITY_RANK.get(e.severity, 9), -e.size, e.package or e.issues[0].rule_id
+
+    return sorted(rules, key=worst), sorted(packages.values(), key=worst)
+
+
+def _named(issue: findings.Issue) -> str:
+    """A rule's title and id, once: Semgrep's titles repeat the id."""
+    title, rule = clean(issue.title, 200), clean(issue.rule_id, 200)
+    return f"{issue.scanner}, {rule}" if rule in title else f"{title} ({issue.scanner}, {rule})"
+
+
+def _detailed(e: _Entry, *, scored: bool, examples: bool) -> list[str]:
+    cost = f"; costs the score {e.cost} points" if scored else ""
+    files = {f.file for f in e.found if f.file}
+    if e.package:
+        versions = sorted({m.group(1) for f in e.found
+                           if (m := _PACKAGE_AT.search(f.message or ""))})  # fmt: skip
+        lines = [f"Dependency: {clean(e.package, 200)}"
+                 + (f" ({clean(', '.join(versions[:3]), 200)})" if versions else ""),
+                 f"{_vulns(len(e.issues))}, "
+                 f"the worst {e.severity}{cost}",
+                 f"Named in: {clean(', '.join(sorted(files)[:FOLDERS]), 400)}"]  # fmt: skip
+        for issue in e.issues[:PACKAGE_VULNS]:
+            lines.append(f"- [{issue.severity}] {clean(issue.title, 200)}")
+        if len(e.issues) > PACKAGE_VULNS:
+            lines.append(f"- and {len(e.issues) - PACKAGE_VULNS} more")
+        return lines
+    issue, group = e.issues[0], e.groups[0]
+    where = f", in {_plural(len(files), 'file')}" if files else ""
+    lines = [f"Rule: [{issue.severity}] {clean(issue.title, 300)}",
+             f"Scanner and rule: {issue.scanner}, {clean(issue.rule_id, 300)}",
+             f"Found in {_plural(issue.count, 'place')}{where}{cost}"]  # fmt: skip
+    if files:
+        lines.append(f"Folders: {_folders(group)}")
+    if sure := _confidence(group):
+        lines.append(f"The scanner's confidence in this rule: {sure}")
+    also = [a for a in issue.also if a != f"{issue.scanner}: {issue.rule_id}"]
+    if also:
+        lines.append(f"Also reported as: {clean('; '.join(also), 300)}")
+    if examples:
+        for f in _examples(group):
+            lines.append("Example:")
+            lines.extend(_finding_lines(f, evidence=300))
+    elif group:
+        f = group[0]
+        at = f"{f.file}:{f.line}" if f.file and f.line else f.file
+        if at:
+            lines.append(f"Example location: {clean(at, 300)}")
+        if f.message:
+            lines.append(f"Message: {clean(f.message, 300)}")
+    return lines
+
+
+def _brief(e: _Entry) -> str:
+    if e.package:
+        files = sorted({f.file for f in e.found if f.file})
+        return (f"- [{e.severity}] dependency {clean(e.package, 200)}: "
+                f"{_vulns(len(e.issues))}, in "
+                f"{clean(', '.join(files[:3]), 300)}")  # fmt: skip
+    issue = e.issues[0]
+    where = f", under {_folders(e.groups[0])}" if any(f.file for f in e.groups[0]) else ""
+    sure = f", {c} confidence" if (c := _confidence(e.groups[0])) else ""
+    return f"- [{issue.severity}] {_named(issue)}: {_plural(issue.count, 'place')}{sure}{where}"
+
+
+def _by_rule(found: list[Finding], *, scored: bool) -> list[str]:
+    """A scan's findings for its review: grouped by rule (findings.issues, as the score
+    counts them), a vulnerable package's together, each with how many places, which
+    folders, and a few in full; the rest a line each. Then what the person has suppressed.
+    With what the score comes from, so a review can say why it is what it is."""
+    open_ = [f for f in found if f.status == "open"]
+    issues = findings.issues(open_)
+    by_rule: dict[tuple[str, str], list[Finding]] = {}
+    for f in open_:
+        if f.same_as is None:
+            by_rule.setdefault((f.scanner, f.rule_id), []).append(f)
+    lines: list[str] = []
+    if scored and issues:
+        lines.append("How the score is worked out: it starts at 100, and each rule with open "
+                     "findings costs points once, however many places it is found in: "
+                     f"{', '.join(f'{s} {n}' for s, n in findings.DEDUCTIONS.items() if n)}. "
+                     "Each known vulnerability in a dependency is a rule of its own. An open "
+                     f"critical finding keeps the score at {findings.CAP_CRITICAL} or below, an "
+                     f"open high one at {findings.CAP_HIGH} or below. It is never below "
+                     "0.")  # fmt: skip
+        off: Counter = Counter()
+        rules: Counter = Counter()
+        for i in issues:
+            off[i.severity] += i.deduction
+            rules[i.severity] += 1
+        lines.append("Points taken off, by severity: " + "; ".join(
+            f"{_plural(rules[s], s + ' rule')}, {off[s]} points"
+            for s in findings.DEDUCTIONS if rules[s])
+            + f"; {sum(off.values())} in all.")  # fmt: skip
+    if any(f.scanner == "gitleaks" for f in found):
+        lines.append("Secrets are redacted: a secret's evidence never shows its value.")
+    twins = sum(1 for f in open_ if f.same_as is not None)
+    rules, packages = _entries(issues, by_rule)
+    lines.append(f"Open findings: {len(open_)}, under {_plural(len(issues), 'rule')}"
+                 + (f" ({twins} only repeat a vulnerability another finding reports)"
+                    if twins else "") + ".")  # fmt: skip
+    for title, entries, detailed, what in (
+            ("In the code and its files", rules, DETAILED, "rule"),
+            ("Vulnerable dependencies", packages, DETAILED_PACKAGES, "package")):  # fmt: skip
+        if not entries:
+            continue
+        lines.append("")
+        lines.append(f"{title}: {_plural(len(entries), what)}.")
+        for n, e in enumerate(entries[:detailed]):
+            lines.append("")
+            lines.extend(_detailed(e, scored=scored, examples=n < EXAMPLE_RULES))
+        rest = entries[detailed:]
+        if rest:
+            lines.append("")
+            lines.append("The rest, a line each:")
+            lines.extend(_brief(e) for e in rest[:BRIEF])
+            if len(rest) > BRIEF:
+                lines.append(f"- and {len(rest) - BRIEF} more, each found in fewer places")
+
+    hidden: dict[tuple[str, str], list[Finding]] = {}
+    for f in found:
+        if f.status == "suppressed":
+            hidden.setdefault((f.scanner, f.rule_id), []).append(f)
+    if hidden:
+        lines.append("")
+        lines.append(f"Suppressed by the person, so not counted: "
+                     f"{_plural(sum(map(len, hidden.values())), 'finding')} under "
+                     f"{_plural(len(hidden), 'rule')}.")  # fmt: skip
+        for (scanner, rule_id), group in sorted(hidden.items(), key=lambda kv: -len(kv[1]))[
+                :MAX_SUPPRESSED]:  # fmt: skip
+            f = group[0]
+            lines.append(f"- [{f.severity}] {clean(f.title, 200)} ({scanner}, "
+                         f"{clean(rule_id, 200)}): {_plural(len(group), 'place')}, as "
+                         f"{f.suppression_reason}: {clean(f.suppression_note, 200)}")  # fmt: skip
+    return lines
 
 
 # --- the service ----------------------------------------------------------------------------

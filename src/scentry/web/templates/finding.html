@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import icon, ai_answers, ai_pill, sev, since, when, modal_head %}
+{% from "_macros.html" import icon, ai_answers, ai_pill, confidence, sev, since, when, modal_head %}
 {% block title %}{{ f.title }} · {{ target.name }} · Scentry{% endblock %}
 {% block main %}
 <nav class="crumbs">{% for url, label in trail %}<a href="{{ url }}">{{ label }}</a><span class="sep">›</span>{% endfor %}
@@ -8,7 +8,8 @@
 <div class="page-head">
   <div>
     <div class="headline">{{ sev(f.severity) }}
-      <span class="pill {{ {'open': 'bad', 'suppressed': 'warn', 'fixed': 'good'}.get(f.status, '') }}">{{ f.status }}</span></div>
+      <span class="pill {{ {'open': 'bad', 'suppressed': 'warn', 'fixed': 'good'}.get(f.status, '') }}">{{ f.status }}</span>
+      {{ confidence(f, every=true) }}</div>
     <h1>{{ f.title }}</h1>
     <div class="meta"><span>{{ f.scanner }}</span><span class="mono">{{ f.rule_id }}</span>
       {% if f.file %}<span class="mono">{{ f.file }}{% if f.line %}:{{ f.line }}{% endif %}</span>{% endif %}</div>
@@ -77,6 +78,8 @@
         <dt>First seen</dt><dd>{{ since(f.first_seen_at, now) }}</dd>
         <dt>Last seen</dt><dd>{{ since(f.last_seen_at, now) }}{% if seen_in %} · <a href="/scans/{{ seen_in.id }}">scan {{ seen_in.id }}</a>{% endif %}</dd>
         {% if f.fixed_at %}<dt>Fixed</dt><dd>{{ since(f.fixed_at, now) }}</dd>{% endif %}
+        {% if f.confidence %}<dt>Confidence</dt><dd>{{ f.confidence|capitalize }}: how sure {{ f.scanner }} is that
+          this rule finds a real problem.{% if f.confidence == "low" %} What it flags is often fine: worth a look before acting on it.{% endif %}</dd>{% endif %}
         {% if f.category %}<dt>Category</dt><dd>{{ f.category }}</dd>{% endif %}
         <dt>Target</dt><dd><a href="/targets/{{ target.id }}">{{ target.name }}</a></dd>
       </dl>

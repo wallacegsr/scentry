@@ -52,6 +52,12 @@ and **tick all shown**), then **Suppress ticked…**: one reason and review date
 of them, and one note for all, or a note of its own for any of them. A finding's own
 **Suppress** can also take the target's other open findings from the same rule with it.
 
+Semgrep, Bandit and zizmor also rate how sure they are that a rule finds a real problem,
+and a finding keeps the rating. One rated low is marked **low confidence** in the list,
+as what it flags is often fine (search for *low confidence* to see them together); the
+finding's page gives any rating. It is in the exports, and the AI models are told it,
+but it doesn't change the grade.
+
 Those are suppressed one by one: a new test or form, or an edit to the lines a finding
 quotes, brings the same false positive back as a new finding. For that, a finding's
 **Suppress** also offers **suppress this rule in a folder**: one rule, in the files that
