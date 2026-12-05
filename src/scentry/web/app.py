@@ -59,6 +59,7 @@ from scentry.models import (
     HassSync,
     LogEntry,
     NotifyState,
+    RuleSetting,
     RuleSuppression,
     Scan,
     Target,
@@ -940,6 +941,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     log_errors=logged[True], log_warnings=logged[False],
                     log_days=settings.log_days, auth_mode=settings.auth_mode,
                     password=passwords.stored(session),
+                    rules_off=session.scalar(select(func.count()).where(RuleSetting.off)),
+                    rules_set=session.scalar(select(func.count()).where(
+                        RuleSetting.severity.is_not(None))),
                     changed=request.query_params.get("password") == "changed")  # fmt: skip
 
     def _password_page(request: Request, session: Session, user: str, problem: str | None):
@@ -1302,8 +1306,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                    if finding.last_seen_scan_id else None)  # fmt: skip
         by_rule = (session.get(RuleSuppression, finding.rule_suppression_id)
                    if finding.rule_suppression_id else None)  # fmt: skip
+        rule_setting = findings.set_by(finding.target, session.scalar(
+            select(RuleSetting).where(RuleSetting.scanner == finding.scanner,
+                                      RuleSetting.rule_id == finding.rule_id)))  # fmt: skip
         return page(request, session, "finding.html", tab=category(finding.target),
                     f=finding, target=finding.target, ai=answers, alike=alike, by_rule=by_rule,
+                    rule_setting=rule_setting,
+                    rule_href=rule_href(finding.scanner, finding.rule_id),
                     twin=session.get(Finding, finding.same_as) if finding.same_as else None,
                     seen_in=seen_in, **explained(finding, seen_in, now),
                     refresh=asking and refresh != "0", paused=asking and refresh == "0",
@@ -1651,6 +1660,144 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         session.commit()
         return RedirectResponse(f"/findings/{finding.id}", 303)
 
+    # --- a rule's setting, for every repository ---------------------------------------
+
+    def rule_rows(session: Session) -> list[dict]:
+        """Each rule found in a repository, or with a setting: what it is, where and how
+        often it's found, and its setting. A known vulnerability is a rule too."""
+        settings_ = findings.settings_by_rule(session)
+        rows: dict[tuple[str, str], dict] = {}
+        for f in session.execute(select(
+                Finding.scanner, Finding.rule_id, Finding.title, Finding.status,
+                Finding.target_id, Finding.severity, Finding.reported_severity,
+                Finding.confidence, Finding.vulns).join(Target).where(
+                Target.profile == "owned")):  # fmt: skip
+            row = rows.setdefault((f.scanner, f.rule_id), {
+                "scanner": f.scanner, "rule_id": f.rule_id, "title": f.title, "open": 0,
+                "suppressed": 0, "repos": set(), "reported": collections.Counter(),
+                "confidence": set(), "vuln": False})  # fmt: skip
+            if f.status != "fixed":
+                row["repos"].add(f.target_id)
+            if f.status in ("open", "suppressed"):
+                row[f.status] += 1
+            row["reported"][f.reported_severity or f.severity] += 1
+            row["confidence"].add(f.confidence)
+            row["vuln"] = row["vuln"] or bool(f.vulns)
+        for key in settings_:
+            rows.setdefault(key, {"scanner": key[0], "rule_id": key[1], "title": key[1],
+                                  "open": 0, "suppressed": 0, "repos": set(),
+                                  "reported": collections.Counter(), "confidence": set(),
+                                  "vuln": bool(sarif.ADVISORY.match(key[1]))})  # fmt: skip
+        for key, row in rows.items():
+            row["setting"] = settings_.get(key)
+            row["reported"] = (row["reported"].most_common(1)[0][0]
+                               if row["reported"] else None)  # fmt: skip
+            rated = [c for c in row["confidence"] if c in sarif.CONFIDENCES]
+            row["confidence"] = max(rated, key=sarif.CONFIDENCES.index) if rated else None
+            row["repos"] = len(row["repos"])
+            row["href"] = rule_href(*key)
+        return list(rows.values())
+
+    def rule_href(scanner: str, rule_id: str) -> str:
+        return "/rule?" + urlencode([("scanner", scanner), ("id", rule_id)])
+
+    @app.get("/rules")
+    def rules_page(request: Request, kind: str = "code", session: Session = session_dep,
+                   user: str = user_dep):  # fmt: skip
+        """Every rule found in a repository, to turn one off or change its severity
+        everywhere: the scanners' own rules, or known vulnerabilities."""
+        kind = kind if kind in ("code", "vulns") else "code"
+        every = rule_rows(session)
+        counts = collections.Counter("vulns" if r["vuln"] else "code" for r in every)
+        shown_ = [r for r in every if r["vuln"] == (kind == "vulns")]
+
+        def setting_words(r: dict) -> str:
+            s = r["setting"]
+            return ("turned off" if s and s.off else "") + (" severity set" if s and s.severity
+                                                            else "")  # fmt: skip
+
+        table = view(request.query_params, shown_, anchor="rules", default="open",
+                     default_desc=True, desc_first=("open", "repos"),
+                     sorts={"title": lambda r: r["title"].lower(),
+                            "severity": lambda r: SEVERITY_RANK.get(
+                                (r["setting"] and r["setting"].severity) or r["reported"], 9),
+                            "open": lambda r: (r["open"], r["suppressed"]),
+                            "repos": lambda r: r["repos"],
+                            "setting": lambda r: setting_words(r) or None},
+                     text=lambda r: [r["title"], r["scanner"], r["rule_id"], r["reported"],
+                                     setting_words(r), f"{r['confidence']} confidence"
+                                     if r["confidence"] else None])  # fmt: skip
+        return page(request, session, "rules.html", tab="system", table=table, kind=kind,
+                    counts=counts, user=user)  # fmt: skip
+
+    def _rule_setting_page(request: Request, session: Session, scanner: str, rule_id: str,
+                           user: str, problem: str = "",
+                           form: dict | None = None):  # fmt: skip
+        row = next((r for r in rule_rows(session)
+                    if r["scanner"] == scanner and r["rule_id"] == rule_id), None)  # fmt: skip
+        if row is None:
+            raise HTTPException(404)
+        found = session.scalars(select(Finding).join(Target).where(
+            Finding.scanner == scanner, Finding.rule_id == rule_id,
+            Target.profile == "owned").order_by(Finding.id.desc())).all()  # fmt: skip
+        where: dict[int, dict] = {}
+        for f in found:
+            w = where.setdefault(f.target_id, {"target": f.target, "open": 0, "suppressed": 0,
+                                               "fixed": 0})  # fmt: skip
+            w[f.status] = w.get(f.status, 0) + 1
+        setting = row["setting"]
+        form = form or {"severity": (setting.severity or "") if setting else "",
+                        "off": bool(setting and setting.off),
+                        "note": setting.note if setting else ""}  # fmt: skip
+        response = page(request, session, "rule.html", tab="system", r=row,
+                        about=next((f.details for f in found if f.details), None),
+                        where=sorted(where.values(), key=lambda w: (-w["open"],
+                                                                    w["target"].name.lower())),
+                        search=urlencode([("tab", "findings"), ("q", rule_id)]),
+                        severities=SEVERITIES, form=form, problem=problem,
+                        saved=request.query_params.get("saved"), user=user)  # fmt: skip
+        if problem:
+            response.status_code = 400
+        return response
+
+    @app.get("/rule")
+    def rule_page(request: Request, scanner: str = "", id: str = "",
+                  session: Session = session_dep, user: str = user_dep):  # fmt: skip
+        """One rule: what it is, where it's found, and its setting for every repository."""
+        return _rule_setting_page(request, session, scanner, id, user)
+
+    @app.post("/rule")
+    def rule_setting(request: Request, scanner: str = Form(...), id: str = Form(...),
+                     severity: str = Form(""), off: str = Form(""), note: str = Form(""),
+                     session: Session = session_dep, user: str = user_dep):  # fmt: skip
+        """Turn a rule off everywhere, set its findings' severity, or put it back as the
+        scanner has it: every repository's findings of it follow at once."""
+        if severity not in ("", *SEVERITIES):
+            raise HTTPException(400)
+        setting = session.scalar(select(RuleSetting).where(
+            RuleSetting.scanner == scanner, RuleSetting.rule_id == id))  # fmt: skip
+        note = note.strip()[:2000]
+        if severity or off == "on":
+            if not note:
+                return _rule_setting_page(request, session, scanner, id, user,
+                                  "Say why: a rule's setting needs a note.",
+                                  {"severity": severity, "off": off == "on", "note": note})
+            _rule_setting_page(request, session, scanner, id, user)  # 404 for a rule never found
+            if setting is None:
+                setting = RuleSetting(scanner=scanner, rule_id=id)
+                session.add(setting)
+            setting.severity, setting.off, setting.note = severity or None, off == "on", note
+            setting.changed_by, setting.changed_at = user, utcnow()
+        elif setting is not None:
+            session.delete(setting)
+        session.flush()
+        changed = findings.apply_rule_setting(session, scanner, id)
+        session.commit()
+        log.info("Rule %s %s set by %s: %s; %d findings changed.", scanner, id, user,
+                 "off" if off == "on" else f"severity {severity}" if severity
+                 else "as the scanner has it", changed)  # fmt: skip
+        return RedirectResponse(rule_href(scanner, id) + "&saved=1", 303)
+
     # --- a rule suppressed in some files ---------------------------------------------
 
     def _with_file(session: Session, finding_id: int) -> Finding:
@@ -1733,26 +1880,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def remove_rule_suppression(rule_id: int, session: Session = session_dep,
                                 user: str = user_dep):  # fmt: skip
         """Stop suppressing a rule in those files: the findings it suppressed open again
-        (unless another of the target's rule suppressions takes them in), and the next
-        scans leave new ones open."""
+        (unless another standing suppression takes them in), and the next scans leave new
+        ones open."""
         rule = session.get(RuleSuppression, rule_id)
         if rule is None:
             raise HTTPException(404)
-        now = utcnow()
-        others = session.scalars(select(RuleSuppression).where(
-            RuleSuppression.target_id == rule.target_id, RuleSuppression.id != rule.id)
-            .order_by(RuleSuppression.id)).all()  # fmt: skip
-        for f in session.scalars(select(Finding).where(Finding.rule_suppression_id == rule.id)):
+        target_id = rule.target_id
+        held = session.scalars(select(Finding).where(Finding.rule_suppression_id == rule.id)).all()
+        session.delete(rule)
+        session.flush()
+        standing = findings.Standing(session, utcnow())  # the target's others
+        for f in held:
             if f.status != "suppressed":
                 f.rule_suppression_id = None
-            elif other := next((r for r in others if findings.covers(r, f, now)), None):
-                findings.suppress_by_rule(f, other)
-            elif findings.skips_vendored(f.target, f):
-                findings.suppress_vendored(f)
-            else:
-                f.status, f.suppressed_until, f.rule_suppression_id = "open", None, None
-        target_id = rule.target_id
-        session.delete(rule)
+            elif not standing.suppress(f.target, f):
+                findings.reopen(f)
         session.commit()
         return RedirectResponse(f"/targets/{target_id}?{RULES_TAB}", 303)
 

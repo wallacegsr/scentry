@@ -279,6 +279,9 @@ def _finding_lines(f: Finding, *, evidence: int) -> list[str]:
         lines.append(f"Category: {clean(f.category, 50)}")
     if f.confidence:
         lines.append(f"The scanner's confidence in this rule: {f.confidence}")
+    if f.reported_severity and f.reported_severity != f.severity:
+        lines.append(f"The user set this rule's severity to {f.severity} for every repository; "
+                     f"the scanner reports it {f.reported_severity}.")  # fmt: skip
     if where:
         lines.append(f"Location: {clean(where, 500)}")
     if f.vulns and f.vulns.get("groups"):

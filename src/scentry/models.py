@@ -184,7 +184,10 @@ class Finding(Base):
     rule_id: Mapped[str] = mapped_column(String(300))
     title: Mapped[str] = mapped_column(String(300))
     message: Mapped[str] = mapped_column(Text, default="")
-    severity: Mapped[str] = mapped_column(String(10))
+    severity: Mapped[str] = mapped_column(String(10))  # as its rule's setting says, if set
+    # As the scanner reported it: a rule's setting (RuleSetting.severity) can change
+    # `severity` for every repository, and this is what's left when it no longer does.
+    reported_severity: Mapped[str | None] = mapped_column(String(10), default=None)
     category: Mapped[str] = mapped_column(String(50), default="")
     file: Mapped[str | None] = mapped_column(String(1000), default=None)
     line: Mapped[int | None] = mapped_column(default=None)
@@ -230,6 +233,25 @@ class AdminPassword(Base):
     hash: Mapped[str] = mapped_column(String(300))
     set_at: Mapped[datetime.datetime] = mapped_column(default=utcnow)
     set_by: Mapped[str] = mapped_column(String(20))  # "portal" or "command"
+
+
+class RuleSetting(Base):
+    """What the admin decided about a scanner's rule for every repository: its findings'
+    severity (None: as the scanner reports it), or the rule turned off, which suppresses
+    each of its findings until it's on again. A note says why. A Home Assistant target's
+    findings aren't changed: Barkley's readings grade those."""
+
+    __tablename__ = "rule_settings"
+    __table_args__ = (UniqueConstraint("scanner", "rule_id"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    scanner: Mapped[str] = mapped_column(String(50))
+    rule_id: Mapped[str] = mapped_column(String(300))
+    severity: Mapped[str | None] = mapped_column(String(10), default=None)
+    off: Mapped[bool] = mapped_column(default=False)
+    note: Mapped[str] = mapped_column(Text)
+    changed_by: Mapped[str] = mapped_column(String(200))
+    changed_at: Mapped[datetime.datetime] = mapped_column(default=utcnow)
 
 
 class RuleSuppression(Base):

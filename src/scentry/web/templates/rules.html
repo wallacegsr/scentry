@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon, sev, th, search %}
+{% block title %}Rules · Scentry{% endblock %}
+{% block main %}
+<nav class="crumbs"><a href="/system">System</a><span class="sep">›</span><span>Rules</span></nav>
+
+<div class="page-head">
+  <div class="title">{{ icon("rules", 26) }}
+    <div><h1>Rules</h1>
+      <div class="sub">Every rule found in a repository. Turn one off, or change its severity, for all of them at once.</div></div>
+  </div>
+</div>
+
+<section class="card" id="rules">
+  <div class="card-head">
+    <nav class="segmented" aria-label="Which rules">
+      <a href="/rules" {% if kind == "code" %}class="on" aria-current="true"{% endif %}>The scanners' rules {{ counts.get("code", 0) }}</a>
+      <a href="/rules?kind=vulns" {% if kind == "vulns" %}class="on" aria-current="true"{% endif %}>Known vulnerabilities {{ counts.get("vulns", 0) }}</a>
+    </nav>
+    {{ search(table, "Search rules", "rule") }}
+  </div>
+  <div class="card-body"><p class="muted small">A Home Assistant app's findings aren't changed: Barkley's readings grade those.
+    Search for <em>turned off</em> or <em>severity set</em> to see the rules with a setting.</p></div>
+  <div class="table-wrap">
+  <table>
+    <thead><tr>
+      {{ th(table, "severity", "Severity") }}
+      {{ th(table, "title", "Rule") }}
+      {{ th(table, "open", "Open", "num") }}
+      {{ th(table, "repos", "Repositories", "num") }}
+      {{ th(table, "setting", "Setting") }}
+    </tr></thead>
+    <tbody>
+    {% for r in table.rows %}{% set s = r.setting %}
+      <tr>
+        <td>{% if s and s.severity %}{{ sev(s.severity) }}{% elif r.reported %}{{ sev(r.reported) }}{% endif %}</td>
+        <td><a href="{{ r.href }}">{{ r.title }}</a><div class="sub">{{ r.scanner }}: {{ r.rule_id }}
+          {%- if r.confidence == "low" %} · low confidence{% endif %}</div></td>
+        <td class="num">{{ r.open }}{% if r.suppressed %}<div class="sub">{{ r.suppressed }} suppressed</div>{% endif %}</td>
+        <td class="num">{{ r.repos }}</td>
+        <td class="small">{% if s and s.off %}<span class="pill warn">Turned off</span>{% endif %}
+          {%- if s and s.severity %} <span class="pill">{{ r.reported or "?" }} → {{ s.severity }}</span>{% endif %}
+          {%- if not s %}<span class="muted">as the scanner has it</span>{% endif %}</td>
+      </tr>
+    {% else %}
+      <tr><td colspan="5" class="empty">{% if table.q %}Nothing matches.{% else %}None found yet.{% endif %}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+{% endblock %}

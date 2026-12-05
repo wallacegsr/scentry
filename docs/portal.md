@@ -76,6 +76,18 @@ listed under Suppressed; turning it off opens them again. A known vulnerability 
 skipped: a vulnerable package kept in the repository ships with it. As with any
 suppression, the grade follows at the next scan.
 
+A rule that's noise in every repository can be dealt with once, under **System ›
+Rules**: every rule found in a repository (the scanners' own, and known
+vulnerabilities apart), how many findings it has open and in how many repositories.
+A rule's page says what it looks for and where it's found, and sets it for every
+repository: **turned off**, which suppresses its findings as *rule turned off*, now and
+as scans find them, or a **severity** of your choosing, for the grade and
+notifications. Either needs a note saying why, shown on each finding it changes; a
+finding's page links to its rule's. Putting a rule back as the scanner has it opens
+what it suppressed (unless something else holds it: a rule suppressed in those files,
+or vendored code a repository skips) and restores the scanner's severity. A Home
+Assistant app's findings aren't changed: Barkley's readings grade those.
+
 ## A finding's page
 
 ![A finding in plain words](images/finding.png)

@@ -25,8 +25,11 @@
 </div>
 
 {% if f.status == "suppressed" and f.suppression_reason == "third_party_code" %}
-<p class="alert warn small">Third party code: {{ f.suppression_note }} Suppressed by this repository's
-  <a href="/targets/{{ target.id }}?tab=settings#vendored">Skip vendored code</a> setting, for as long as it's on.</p>
+<p class="alert warn small"><span>Third party code: {{ f.suppression_note }} Suppressed by this repository's
+  <a href="/targets/{{ target.id }}?tab=settings#vendored">Skip vendored code</a> setting, for as long as it's on.</span></p>
+{% elif f.status == "suppressed" and f.suppression_reason == "rule_turned_off" %}
+<p class="alert warn small"><span>This rule is turned off in every repository, by {{ f.suppressed_by }}: {{ f.suppression_note }}
+  (<a href="{{ rule_href }}">its setting</a>)</span></p>
 {% elif f.status == "suppressed" %}
 <p class="alert warn small">{{ (f.suppression_reason or "")|replace("_", " ")|capitalize }} by {{ f.suppressed_by }}
   {%- if by_rule %}, for this rule in files matching <code>{{ by_rule.pattern }}</code>
@@ -86,7 +89,12 @@
         {% if f.confidence %}<dt>Confidence</dt><dd>{{ f.confidence|capitalize }}: how sure {{ f.scanner }} is that
           this rule finds a real problem.{% if f.confidence == "low" %} What it flags is often fine: worth a look before acting on it.{% endif %}</dd>{% endif %}
         {% if f.category %}<dt>Category</dt><dd>{{ f.category }}</dd>{% endif %}
+        {% if f.reported_severity and f.reported_severity != f.severity %}<dt>Severity</dt><dd>{{ f.severity|capitalize }},
+          as this rule is set for every repository{% if rule_setting %}: {{ rule_setting.note }}{% endif %}.
+          {{ f.scanner }} reports it {{ f.reported_severity }}.</dd>{% endif %}
         <dt>Target</dt><dd><a href="/targets/{{ target.id }}">{{ target.name }}</a></dd>
+        {% if target.profile == "owned" %}<dt>Rule</dt><dd><a href="{{ rule_href }}">Where else it's found, and its setting</a>
+          {%- if rule_setting and rule_setting.off %} · turned off{% elif rule_setting %} · severity set{% endif %}</dd>{% endif %}
       </dl>
     </div>
   </section>

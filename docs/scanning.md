@@ -54,7 +54,8 @@ many places it is found in: thirteen unpinned actions are one thing to fix. Two
 scanners' rules that flag exactly the same places count once, at the worse severity. An
 open critical caps the grade at D, an open high at B, and an incomplete scan at B. A is
 90+, B 80+, C 70+, D 60+. The target's page shows the arithmetic, and its JSON export
-lists the problems.
+lists the problems. A rule's severity is the scanner's, unless you've
+[set it for every repository](portal.md#findings-and-suppressing-them).
 
 One vulnerability is one problem, whatever it is called. osv-scanner names it by its
 CVE, Barkley (for a repository that holds an HA integration) by its GHSA, in one finding

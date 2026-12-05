@@ -11,7 +11,15 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from scentry import sarif
-from scentry.models import SEVERITY_RANK, Finding, RuleSuppression, Scan, Target, utcnow
+from scentry.models import (
+    SEVERITY_RANK,
+    Finding,
+    RuleSetting,
+    RuleSuppression,
+    Scan,
+    Target,
+    utcnow,
+)
 from scentry.scanners.base import RawFinding, ScannerRun
 
 SUPPRESSION_REASONS = ("false_positive", "accepted_risk", "wont_fix")
@@ -115,7 +123,7 @@ def suppress_vendored(f: Finding) -> None:
 def apply_vendored(session: Session, target: Target, now: datetime.datetime | None = None) -> int:
     """Bring the target's findings in line with its Skip vendored code setting. On: its
     open findings in vendored code are suppressed. Off: those the setting suppressed open
-    again, unless one of its rule suppressions takes them in. How many changed."""
+    again, unless another standing suppression takes them in. How many changed."""
     now = now or utcnow()
     changed = 0
     rows = session.scalars(select(Finding).where(Finding.target_id == target.id)).all()
@@ -125,17 +133,99 @@ def apply_vendored(session: Session, target: Target, now: datetime.datetime | No
                 suppress_vendored(f)
                 changed += 1
         return changed
-    rules = [r for r in session.scalars(select(RuleSuppression).where(
-        RuleSuppression.target_id == target.id).order_by(RuleSuppression.id)) if r.active(now)]
+    standing = Standing(session, now)
     for f in rows:
-        if f.status != "suppressed" or f.suppression_reason != VENDORED_REASON:
-            continue
-        changed += 1
-        if rule := next((r for r in rules if covers(r, f, now)), None):
+        if f.status == "suppressed" and f.suppression_reason == VENDORED_REASON:
+            changed += 1
+            if not standing.suppress(target, f):
+                reopen(f)
+    return changed
+
+
+# --- a rule's setting, for every repository -------------------------------------------
+
+RULE_OFF_REASON = "rule_turned_off"
+
+
+def settings_by_rule(session: Session) -> dict[tuple[str, str], RuleSetting]:
+    return {(s.scanner, s.rule_id): s for s in session.scalars(select(RuleSetting))}
+
+
+def set_by(target: Target, setting: RuleSetting | None) -> RuleSetting | None:
+    """The rule's setting, where it applies: a repository's findings. Barkley's readings,
+    not its findings' severities, grade a Home Assistant app."""
+    return setting if target.profile == "owned" else None
+
+
+def severity_of(f: Finding, setting: RuleSetting | None) -> str:
+    return (setting.severity if setting and setting.severity
+            else f.reported_severity or f.severity)  # fmt: skip
+
+
+def suppress_rule_off(f: Finding, setting: RuleSetting) -> None:
+    f.status, f.suppressed_until, f.rule_suppression_id = "suppressed", None, None
+    f.suppression_reason, f.suppression_note = RULE_OFF_REASON, setting.note
+    f.suppressed_by = setting.changed_by
+
+
+def reopen(f: Finding) -> None:
+    """Open again, as a standing suppression that no longer holds leaves it."""
+    f.status, f.suppressed_until, f.rule_suppression_id = "open", None, None
+    f.suppression_reason = f.suppression_note = f.suppressed_by = None
+
+
+class Standing:
+    """The suppressions that take in findings as scans find them, besides the ones a
+    person makes one finding at a time: a rule suppressed in some of a target's files,
+    a rule turned off everywhere, vendored code a target skips. Read once, for many."""
+
+    def __init__(self, session: Session, now: datetime.datetime):
+        self.session, self.now = session, now
+        self.settings = settings_by_rule(session)
+        self._rules: dict[int, list[RuleSuppression]] = {}
+
+    def rules(self, target_id: int) -> list[RuleSuppression]:
+        if target_id not in self._rules:
+            self._rules[target_id] = [r for r in self.session.scalars(
+                select(RuleSuppression).where(RuleSuppression.target_id == target_id)
+                .order_by(RuleSuppression.id)) if r.active(self.now)]  # fmt: skip
+        return self._rules[target_id]
+
+    def suppress(self, target: Target, f: Finding) -> bool:
+        """Suppress the finding as the first that takes it in: the most particular first.
+        Whether one did."""
+        if rule := next((r for r in self.rules(target.id) if covers(r, f, self.now)), None):
             suppress_by_rule(f, rule)
+        elif (s := set_by(target, self.settings.get((f.scanner, f.rule_id)))) and s.off:
+            suppress_rule_off(f, s)
+        elif skips_vendored(target, f):
+            suppress_vendored(f)
         else:
-            f.status = "open"
-            f.suppression_reason = f.suppression_note = f.suppressed_by = None
+            return False
+        return True
+
+
+def apply_rule_setting(session: Session, scanner: str, rule_id: str,
+                       now: datetime.datetime | None = None) -> int:
+    """Bring every repository's findings of a rule in line with its setting, or with none:
+    their severity as set, or as the scanner reported it. Turned off, its open findings
+    are suppressed; on again, the ones it suppressed open, unless another standing
+    suppression takes them in. How many findings changed status."""
+    standing = Standing(session, now or utcnow())
+    setting = standing.settings.get((scanner, rule_id))
+    changed = 0
+    for f in session.scalars(select(Finding).join(Target).where(
+            Finding.scanner == scanner, Finding.rule_id == rule_id,
+            Target.profile == "owned")):  # fmt: skip
+        f.severity = severity_of(f, setting)
+        mine = f.status == "suppressed" and f.suppression_reason == RULE_OFF_REASON
+        if setting and setting.off and (f.status == "open" or mine):
+            changed += f.status == "open"
+            suppress_rule_off(f, setting)  # the note as it now reads
+        elif mine:
+            changed += 1
+            if not standing.suppress(f.target, f):
+                reopen(f)
     return changed
 
 
@@ -163,8 +253,8 @@ def reconcile(
     """Fold one scan's results into the target's findings.
 
     - new fingerprint -> open; seen again after being fixed -> reopened; either way
-      suppressed instead, when a rule suppression covers it or it is in vendored code
-      the target skips
+      suppressed instead, when a standing suppression takes it in (Standing)
+    - its severity as its rule's setting says, for a repository
     - a suppression past its expiry -> open again, for another look
     - open and not reported any more -> fixed, but only if the scanner that found it
       ran successfully this time (a broken scanner fixes nothing)
@@ -179,8 +269,7 @@ def reconcile(
             f.status = "open"
             f.suppressed_until, f.rule_suppression_id = None, None
             f.opened_scan_id = scan.id  # back for another look
-    rules = [r for r in session.scalars(select(RuleSuppression).where(
-        RuleSuppression.target_id == target.id).order_by(RuleSuppression.id)) if r.active(now)]
+    standing = Standing(session, now)
     opened: list[Finding] = []
 
     ran_ok = {r.name for r in runs if r.state == "ok"}
@@ -216,16 +305,15 @@ def reconcile(
                 f.fixed_at = None
                 f.opened_scan_id = scan.id
                 opened.append(f)
-            f.title, f.message, f.severity = raw.title, raw.message, raw.severity
+            f.title, f.message, f.reported_severity = raw.title, raw.message, raw.severity
+            f.severity = severity_of(f, set_by(target, standing.settings.get(
+                (f.scanner, f.rule_id))))  # fmt: skip
             f.category, f.file, f.line, f.evidence = raw.category, raw.file, raw.line, raw.evidence
             f.vulns, f.details, f.confidence = raw.vulns, raw.details, raw.confidence
             f.last_seen_at, f.last_seen_scan_id = now, scan.id
 
     for f in opened:  # not announced, not counted: a suppression covers it
-        if rule := next((r for r in rules if covers(r, f, now)), None):
-            suppress_by_rule(f, rule)
-        elif skips_vendored(target, f):
-            suppress_vendored(f)
+        standing.suppress(target, f)
     for fp, f in existing.items():
         if fp not in seen and f.status == "open" and f.scanner in ran_ok:
             f.status = "fixed"

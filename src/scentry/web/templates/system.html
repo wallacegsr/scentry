@@ -110,6 +110,17 @@
   </section>
 
   <section class="card">
+    <div class="card-head"><h2>{{ icon("rules", 16) }} Rules</h2></div>
+    <div class="card-body">
+      <p class="small">{% if rules_off or rules_set %}{{ rules_off }} turned off, {{ rules_set }} with their severity set, for every repository.
+        {%- else %}Every rule as its scanner has it.{% endif %}</p>
+      <p class="muted small">A rule that's noise everywhere can be turned off, or its severity changed, for every repository at
+        once. Its findings follow straight away.</p>
+    </div>
+    <div class="card-foot small"><a href="/rules">The rules found</a>{% if rules_off or rules_set %} · <a href="/rules?q=turned+off">Turned off</a>{% endif %}</div>
+  </section>
+
+  <section class="card">
     <div class="card-head"><h2>{{ icon("log", 16) }} Log</h2>
       {%- if log_errors %}<span class="pill bad">{{ log_errors }} error{{ "s" if log_errors != 1 }}</span>
       {%- elif log_warnings %}<span class="pill warn">{{ log_warnings }} warning{{ "s" if log_warnings != 1 }}</span>{% endif %}</div>

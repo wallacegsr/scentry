@@ -53,6 +53,7 @@ def finding_dict(f: Finding) -> dict[str, Any]:
         "severity": f.severity,
         "category": f.category,
         "confidence": f.confidence,  # the scanner's own: high, medium, low, or null
+        "reported_severity": f.reported_severity,  # as the scanner reported it
         "file": f.file,
         "line": f.line,
         "evidence": f.evidence,

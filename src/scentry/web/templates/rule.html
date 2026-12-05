@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon, sev, when %}
+{% block title %}{{ r.rule_id }} · Rules · Scentry{% endblock %}
+{% block main %}
+{% set s = r.setting %}
+<nav class="crumbs"><a href="/system">System</a><span class="sep">›</span><a href="/rules{% if r.vuln %}?kind=vulns{% endif %}">Rules</a><span class="sep">›</span><span>{{ r.rule_id }}</span></nav>
+
+<div class="page-head">
+  <div>
+    <div class="headline">{% if r.reported %}{{ sev(s.severity if s and s.severity else r.reported) }}{% endif %}
+      {%- if s and s.off %} <span class="pill warn">turned off</span>{% endif %}
+      {%- if r.confidence %} <span class="pill">{{ r.confidence }} confidence</span>{% endif %}</div>
+    <h1>{{ r.title }}</h1>
+    <div class="meta"><span>{{ r.scanner }}</span><span class="mono">{{ r.rule_id }}</span></div>
+  </div>
+</div>
+
+{% if saved %}<p class="saved small" role="status">{{ icon("check", 16) }} Saved: every repository's findings of it follow it now. Grades follow at their next scan.</p>{% endif %}
+{% if problem %}<p class="alert error">{{ problem }}</p>{% endif %}
+
+<div class="grid two">
+  <section class="card">
+    <div class="card-head"><h2>For every repository</h2></div>
+    <form method="post" action="/rule" class="card-body stack">
+      <input type="hidden" name="scanner" value="{{ r.scanner }}">
+      <input type="hidden" name="id" value="{{ r.rule_id }}">
+      <label class="field">Severity
+        <select name="severity">
+          <option value="">As {{ r.scanner }} reports it{% if r.reported %} ({{ r.reported }}){% endif %}</option>
+          {% for v in severities %}<option value="{{ v }}" {% if form.severity == v %}selected{% endif %}>{{ v|capitalize }}</option>{% endfor %}
+        </select>
+        <span class="hint">What its findings count as in the grade, and in notifications, from now on.</span></label>
+      <label class="check"><input type="checkbox" name="off" value="on" {% if form.off %}checked{% endif %}>
+        Turn it off: suppress its findings in every repository, now and as scans find them</label>
+      <label class="field">Why <input name="note" value="{{ form.note }}" maxlength="2000">
+        <span class="hint">Needed for a setting; shown on each finding it changes.</span></label>
+      <p class="muted small">Its findings are still scanned for. Putting it back as the scanner has it opens the ones it
+        suppressed, and a finding reopened by hand stays open. A Home Assistant app's findings aren't changed.</p>
+      <div class="form-actions"><button>Save</button></div>
+      {% if s %}<p class="muted small">Set by {{ s.changed_by }}, {{ when(s.changed_at) }}.</p>{% endif %}
+    </form>
+  </section>
+
+  <section class="card">
+    <div class="card-head"><h2>What it looks for</h2></div>
+    <div class="card-body">
+      {% if about and about.about %}<p>{{ about.about }}</p>{% else %}<p class="muted">{{ r.scanner }} says no more about it.</p>{% endif %}
+      {% if about and about.url %}<p class="small"><a href="{{ about.url }}" target="_blank" rel="noopener noreferrer">{{ r.scanner }}'s page for it</a></p>{% endif %}
+    </div>
+  </section>
+</div>
+
+<section class="card">
+  <div class="card-head"><h2>Where it's found</h2><span class="muted small">{{ where|length }} repositor{{ "ies" if where|length != 1 else "y" }}</span></div>
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>Repository</th><th class="num">Open</th><th class="num">Suppressed</th><th class="num">Fixed</th></tr></thead>
+    <tbody>
+    {% for w in where %}
+      <tr>
+        <td><a href="/targets/{{ w.target.id }}?{{ search }}#findings">{{ w.target.name }}</a></td>
+        <td class="num">{{ w.open }}</td>
+        <td class="num">{{ w.suppressed }}</td>
+        <td class="num">{{ w.fixed }}</td>
+      </tr>
+    {% else %}
+      <tr><td colspan="4" class="empty">Not found in a repository now.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+{% endblock %}
