@@ -161,20 +161,28 @@
 {# The model's explanation of a finding or review of a scan, and the button that asks for
    one. `name`: who answers now. Everything in note.result is model output about text from
    scanned code: shown as text. #}
-{# One model's note: its answer, or where its request stands. #}
-{% macro ai_note(note, name, limited=false, set_up=true) -%}
+{# One model's note: its answer, or where its request stands. `check`: what the answer
+   comes to against the findings now (app.Answers.checks): for a finding, whether its
+   quote is in the code (none: it quotes nothing); for a scan, a line per noise item. #}
+{% macro ai_note(note, name, limited=false, set_up=true, check=none, can_suggest=false) -%}
 {% if note and note.status == "done" and note.result %}{% set r = note.result %}
 <div class="ai">
   <div class="ai-head"><span class="pill accent">{{ icon("spark", 14) }} {{ name }}</span>
     {% if r.real %}<span class="pill {{ {'likely': 'bad', 'unclear': 'warn', 'unlikely': 'good'}.get(r.real, '') }}">{{ {"likely": "looks real", "unlikely": "probably harmless here", "unclear": "can't tell"}[r.real] }}</span>{% endif %}</div>
   {% if r.summary %}<p>{{ r.summary }}</p>{% endif %}
   {% if r.reason %}<p>{{ r.reason }}</p>{% endif %}
+  {% if r.quote %}<p class="small quote"><span class="muted">Quoting the code:</span> <code>{{ r.quote }}</code>
+    {%- if check is sameas false %} <span class="pill warn">not in this finding's code</span>{% endif %}</p>
+  {% if check is sameas false and can_suggest and r.real == "unlikely" %}<p class="muted small">So this answer can't back a suggestion.</p>{% endif %}
+  {% elif r.real == "unlikely" and can_suggest %}<p class="muted small">It quotes none of the code, so it can't back a suggestion.</p>{% endif %}
   {% if r.fix %}<p><strong>What to do:</strong> {{ r.fix }}</p>{% endif %}
   {% if r.overview %}<p>{{ r.overview }}</p>{% endif %}
   {% if r.priorities %}<p><strong>Look at first</strong></p>
   <ol>{% for i in r.priorities %}<li><strong>{{ i.title }}</strong>: {{ i.why }}</li>{% endfor %}</ol>{% endif %}
   {% if r.noise %}<p><strong>Probably noise</strong></p>
-  <ul>{% for i in r.noise %}<li><strong>{{ i.title }}</strong>: {{ i.why }}</li>{% endfor %}</ul>{% endif %}
+  <ul>{% for i in r.noise %}<li><strong>{{ i.title }}</strong>: {{ i.why }}
+    {%- if i.quote %}<div class="small quote"><span class="muted">Quoting:</span> <code>{{ i.quote }}</code></div>{% endif %}
+    {%- if check and check[loop.index0] %}<div class="sub small">{{ check[loop.index0] }}</div>{% endif %}</li>{% endfor %}</ul>{% endif %}
   {% if r.advice %}<p><strong>What to do:</strong> {{ r.advice }}</p>{% endif %}
   {#- One line: answers keep their own line breaks (white-space: pre-line). -#}
   <p class="muted small">Written by {{ note.model }} {{ when(note.finished_at) }}, asked by {{ note.requested_by or "–" }}, from what the scanners recorded, which includes text from the scanned code. It can be wrong.</p>
@@ -190,7 +198,7 @@
 {# What the models said about a finding or a scan (`a`: app.Answers), and asking one:
    a tab per model that answered, the one picked in full, then a menu of the models set
    up (a button alone when there is one). #}
-{% macro ai_answers(a, action, verb, anchor, about) -%}
+{% macro ai_answers(a, action, verb, anchor, about, can_suggest=false) -%}
 {% if a.notes|length > 1 %}
 <nav class="segmented answers" aria-label="Each model's answer">
   {% for n in a.notes %}
@@ -202,7 +210,8 @@
   {% endfor %}
 </nav>
 {% endif %}
-{% if a.shown %}{{ ai_note(a.shown, a.names[a.shown.slot], a.shown.slot in a.limited, a.shown.slot in a.set_up) }}{% endif %}
+{% if a.shown %}{{ ai_note(a.shown, a.names[a.shown.slot], a.shown.slot in a.limited, a.shown.slot in a.set_up,
+                         a.checks.get(a.shown.slot), can_suggest) }}{% endif %}
 {% if a.pick %}
 <form method="post" action="{{ action }}" class="ask">
   {% if a.models|length > 1 %}

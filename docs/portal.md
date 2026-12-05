@@ -100,7 +100,8 @@ advisory linked to its record on OSV, and what you can do about it, which for so
 else's app is to ask its developer. For your own code, it's the rule's longer
 description and documentation page, when the scanner gives them. The scanner's own
 message and code excerpt follow. With [AI explanations](ai.md) set up, a model's
-explanation can be asked for here too.
+explanation can be asked for here too; when two answers agree it's harmless, each quoting
+its code, it is [suggested for suppressing](ai.md#suggestions).
 
 ## Sharing a finding
 

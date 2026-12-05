@@ -26,9 +26,14 @@ how the score is worked out and what it comes from, what you have suppressed, an
 noise is quieted by suppressing a rule in some files in Scentry, not with the
 repository's own ignore files.
 
+When two answers agree that something is probably harmless, and each quotes the code
+that shows it, Scentry [suggests suppressing it](#suggestions): a finding, or a rule in
+some files. You accept or dismiss a suggestion; nothing is suppressed unasked.
+
 - [Choosing a model](#choosing-a-model)
 - [More than one model](#more-than-one-model)
 - [Reviewing each new scan](#reviewing-each-new-scan)
+- [Suggestions](#suggestions)
 - [Limits and retries](#limits-and-retries)
 - [Text planted in scanned code](#text-planted-in-scanned-code)
 - [Which local model](#which-local-model)
@@ -91,6 +96,43 @@ aren't reviewed.
 Lists of scans mark the ones reviewed (**AI reviewed**; the models are named when you
 point at it), and the ones with a review still to come.
 
+## Suggestions
+
+A model's answer comes from text in the scanned code, and code can be written to talk a
+model into calling a real problem harmless. So Scentry suggests suppressing something
+only when all of these hold:
+
+- **The answer quotes the code.** Each answer is asked for the code it rests on, copied
+  from the finding's code excerpt. Scentry looks for it there, word for word (spacing
+  aside, and at least 12 characters unless it's the whole excerpt). An answer that
+  quotes nothing, quotes the scanner's message, or quotes something that isn't in the
+  code doesn't count, and its page says so. A finding with no code excerpt is never
+  suggested.
+- **Two answers agree.** For a finding: two models, or one model asked twice. Asking a
+  model again keeps its answer from before, so its two answers can agree. For a rule:
+  two reviews naming it in the same files, from two models or from one model's reviews
+  of the last two scans reviewed. If one review names fewer files than the other, the
+  suggestion is the files both cover.
+- **Nothing says it's real.** One answer calling the finding real stops it, the answer
+  before a model's latest included. For a rule, so does one calling any finding it would
+  cover real.
+- **Never the worst.** A critical finding is never suggested, and neither is a known
+  vulnerability in a dependency: a lockfile names the package, not whether the
+  vulnerable code is used. A rule suggestion that would cover either is dropped.
+- **You decide.** A suggestion only appears; it suppresses nothing until you accept it.
+  Dismissed, it isn't made again until two answers given since agree on it.
+
+**A finding's suggestion** shows on its page, under the explanations: the answers behind
+it, each with the code it quotes. **Suppress as a false positive** suppresses it with
+their reasons as the note, back for review in 90 days like any other.
+
+**A rule's suggestion** comes from scan reviews, which now name each rule they call noise:
+its scanner and rule, a path pattern for the files (such as `docs/blog/**`), and code from
+one of its findings. A target's Overview shows each suggestion under the review, with how
+many open findings it covers. **Check and suppress** opens the page for suppressing a rule
+in some files, filled in, which lists every finding it takes in before you confirm. The
+review itself marks each noise item: whether it counts toward a suggestion, or why not.
+
 ## Limits and retries
 
 Each model answers at most `SCENTRY_AI_DAILY_LIMIT` requests a day, UTC (50 unless set;
@@ -124,7 +166,7 @@ nothing else. The material is fenced off and named as data, and the model is tol
 point out any such text rather than follow it. Every answer is marked with the model
 that wrote it, as coming from text out of the scanned code, and possibly wrong: it's a
 second opinion to read, not a verdict. Grades, scores and notifications never depend on
-it. Smaller models (most that run locally) are easier to mislead this way and weaker at
+it, except through a suppression you accept from a [suggestion](#suggestions). Smaller models (most that run locally) are easier to mislead this way and weaker at
 security reasoning, so their answers are best read as hints.
 
 ## Which local model

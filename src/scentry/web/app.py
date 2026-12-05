@@ -18,7 +18,7 @@ import threading
 import time
 import unicodedata
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated
 from urllib.parse import urlencode, urlsplit
@@ -44,6 +44,7 @@ from scentry import (
     passwords,
     readings,
     sarif,
+    suggest,
     worker,
 )
 from scentry.config import Settings, get_settings
@@ -179,6 +180,10 @@ class Answers:
     pick: str  # the menu's choice to start on: a slot, "all", or "" when all are busy
     limited: set[int]  # models whose requests for today are used up
     said: tuple[str, int] | None  # whether the models agree (findings only)
+    # By slot, what the answer comes to, checked against the findings now: a finding's
+    # quote is in its code or not (suggest.quote_state); a review's noise items, a line
+    # each (suggest.noise_checks).
+    checks: dict = field(default_factory=dict)
 
     @property
     def set_up(self) -> set[int]:
@@ -1215,6 +1220,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # The models' reviews of the scan the page is graded by: here, not only on its page.
         reviewed = graded or latest
         review = ai_answers(request, session, "scan", reviewed.id if reviewed else None, now)
+        # The Overview shows the review, each noise item checked, and what the reviews suggest.
+        suggested = []
+        if pane == "overview":
+            suggested = suggest.rule_suggestions(session, target)
+            if review.shown:
+                review.checks = {review.shown.slot: suggest.noise_checks(
+                    session, target, review.shown)}  # fmt: skip
         busy = [review.model_names.get(n.slot, "AI") for ns in notes.values() for n in ns
                 if n.status in ai.PENDING and n.slot in review.set_up]  # fmt: skip
         busy += [review.names[n.slot] for n in review.busy]
@@ -1267,7 +1279,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     look=look, looks=look_links(request, "findings"), said=said,
                     rule_groups=by_rule(table.rows) if on_findings and look == "rules" else [],
                     ai_said={i: a for i, ns in notes.items() if (a := ai.agreement(ns))},
-                    reviewed=reviewed, review=review,
+                    reviewed=reviewed, review=review, suggested=suggested,
                     reviews=reviews_of(session, target.scans[:50]),
                     ai_auto_default=(st.auto_review if (st := session.get(AiState, 1)) else "off"),
                     app=app_info, app_scan=shown,
@@ -1309,9 +1321,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         rule_setting = findings.set_by(finding.target, session.scalar(
             select(RuleSetting).where(RuleSetting.scanner == finding.scanner,
                                       RuleSetting.rule_id == finding.rule_id)))  # fmt: skip
+        answers.checks = {n.slot: suggest.quote_state(n.result, finding)
+                          for n in answers.notes if n.status == "done"}  # fmt: skip
         return page(request, session, "finding.html", tab=category(finding.target),
                     f=finding, target=finding.target, ai=answers, alike=alike, by_rule=by_rule,
-                    rule_setting=rule_setting,
+                    rule_setting=rule_setting, suggestion=suggest.finding_suggestion(
+                        session, finding), can_suggest=suggest.eligible(finding),
                     rule_href=rule_href(finding.scanner, finding.rule_id),
                     twin=session.get(Finding, finding.same_as) if finding.same_as else None,
                     seen_in=seen_in, **explained(finding, seen_in, now),
@@ -1487,8 +1502,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         now = utcnow()
         live = progress(session, [scan], now)
         answers = ai_answers(request, session, "scan", scan.id, now)
+        if answers.shown:
+            answers.checks = {answers.shown.slot: suggest.noise_checks(session, scan.target,
+                                                                       answers.shown)}  # fmt: skip
         asking = bool(answers.busy)
-        later = session.scalars(select(Scan).where(Scan.recheck_of == scan.id)
+        later =session.scalars(select(Scan).where(Scan.recheck_of == scan.id)
                                 .order_by(Scan.id)).all()  # fmt: skip
         order = ("error", "skipped", "timeout", "ok", "not_applicable")
         runs = view(request.query_params, scan.scanner_runs or [], anchor="scanners",
@@ -1567,6 +1585,29 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(404)
         return ask(request, session, "finding", finding.id, finding.target_id, user, slot,
                    f"/findings/{finding.id}#explain")
+
+    @app.post("/findings/{finding_id}/suggestion/dismiss")
+    def dismiss_finding_suggestion(finding_id: int, session: Session = session_dep,
+                                   user: str = user_dep):  # fmt: skip
+        """Turn down the models' suggestion to suppress this finding: it isn't made again
+        until two answers given from now on agree on it."""
+        finding = session.get(Finding, finding_id)
+        if finding is None:
+            raise HTTPException(404)
+        suggest.dismiss(session, finding.target_id, user, finding_id=finding.id)
+        session.commit()
+        return RedirectResponse(f"/findings/{finding.id}#explain", 303)
+
+    @app.post("/targets/{target_id}/suggestions/dismiss")
+    def dismiss_rule_suggestion(target_id: int, scanner: str = Form(...),
+                                rule: str = Form(...), session: Session = session_dep,
+                                user: str = user_dep):  # fmt: skip
+        """Turn down the reviews' suggestion to suppress a rule in some files: it isn't
+        made again until two reviews given from now on agree on it."""
+        target = get_target(session, target_id)
+        suggest.dismiss(session, target.id, user, scanner=scanner[:50], rule_id=rule[:300])
+        session.commit()
+        return RedirectResponse(f"/targets/{target.id}#suggested", 303)
 
     @app.post("/findings/{finding_id}/suppress")
     def suppress(
@@ -1832,24 +1873,40 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     def _rule_page(request: Request, session: Session, finding: Finding, pattern: str,
                    user: str, *, reason: str = "", note: str = "",
-                   days: int = DEFAULT_SUPPRESSION_DAYS, problem: str | None = None):  # fmt: skip
+                   days: int = DEFAULT_SUPPRESSION_DAYS, problem: str | None = None,
+                   suggestion: suggest.RuleSuggestion | None = None,
+                   suggested: bool = False):  # fmt: skip
+        """`suggestion`: the reviews' that is being accepted; `suggested`: one was asked
+        for, but it no longer stands."""
         tidy = findings.path_pattern(pattern)
         wrong = _pattern_problem(session, finding, tidy)
         matched = _rule_matches(session, finding, tidy) if tidy else []
         return page(request, session, "suppress_rule.html", tab=category(finding.target),
                     target=finding.target, f=finding, pattern=pattern, tidy=tidy,
                     wrong=wrong, problem=problem, matched=matched, reason=reason, note=note,
-                    days=days, user=user)  # fmt: skip
+                    days=days, suggestion=suggestion, gone=suggested and not suggestion,
+                    user=user)  # fmt: skip
 
     @app.get("/findings/{finding_id}/suppress-rule")
     def suppress_rule_page(request: Request, finding_id: int, pattern: str | None = None,
-                           session: Session = session_dep, user: str = user_dep):  # fmt: skip
+                           suggested: str = "", session: Session = session_dep,
+                           user: str = user_dep):  # fmt: skip
         """Suppressing a finding's rule in a folder or some files, now and in later scans:
         the pattern is checked, showing the open findings it takes in, before anything is
-        suppressed."""
+        suppressed. suggested=1: the reviews' suggestion for those files, its reason and
+        note filled in, if it still stands."""
         finding = _with_file(session, finding_id)
         written = folder_of(finding.file or "") if pattern is None else pattern
-        return _rule_page(request, session, finding, written, user)
+        tidy = findings.path_pattern(written)
+        suggestion = None
+        if suggested:
+            suggestion = next((s for s in suggest.rule_suggestions(session, finding.target)
+                               if (s.scanner, s.rule_id, s.pattern)
+                               == (finding.scanner, finding.rule_id, tidy)), None)  # fmt: skip
+        if suggestion:
+            return _rule_page(request, session, finding, written, user, reason="false_positive",
+                              note=suggestion.note, suggestion=suggestion)  # fmt: skip
+        return _rule_page(request, session, finding, written, user, suggested=bool(suggested))
 
     @app.post("/findings/{finding_id}/suppress-rule")
     def suppress_rule(request: Request, finding_id: int, pattern: str = Form(""),

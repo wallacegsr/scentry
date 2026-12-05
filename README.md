@@ -92,8 +92,8 @@ Optional, each in a container of its own that holds only its own secret:
 - [The portal](docs/portal.md): finding your way around, suppressing findings, sharing a
   finding, the log
 - [Notifications](docs/notifications.md): what gets a message, and when
-- [AI explanations](docs/ai.md): choosing a model, more than one model, limits, text
-  planted in scanned code, which local model
+- [AI explanations](docs/ai.md): choosing a model, more than one model, suggested
+  suppressions, limits, text planted in scanned code, which local model
 - [How the stack is put together](docs/architecture.md): the services, what each one can
   reach, and what's pinned in the images
 - [Development](docs/development.md): running it from source, adding a scanner,

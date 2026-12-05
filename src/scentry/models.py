@@ -95,6 +95,7 @@ class Target(Base):
         back_populates="target", cascade="all, delete-orphan"
     )
     ai_notes: Mapped[list[AiNote]] = relationship(cascade="all, delete-orphan")
+    ai_dismissals: Mapped[list[AiDismissal]] = relationship(cascade="all, delete-orphan")
     rule_suppressions: Mapped[list[RuleSuppression]] = relationship(
         cascade="all, delete-orphan", order_by="RuleSuppression.id"
     )
@@ -341,6 +342,25 @@ class AiNote(Base):
     model: Mapped[str | None] = mapped_column(String(100), default=None)  # that answered
     input_tokens: Mapped[int | None] = mapped_column(default=None)
     output_tokens: Mapped[int | None] = mapped_column(default=None)
+    # Its answer before this one, kept when it was asked again: {"result", "model", "at"}.
+    # Two answers that agree can back a suggestion (suggest.py), one model's two included.
+    earlier: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
+
+
+class AiDismissal(Base):
+    """A suggestion made from the models' answers that a person turned down (suggest.py):
+    a finding's (finding_id), or a rule's in some of a target's files (scanner, rule_id).
+    It isn't made again until two answers given since then agree on it."""
+
+    __tablename__ = "ai_dismissals"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    target_id: Mapped[int] = mapped_column(ForeignKey("targets.id"), index=True)
+    finding_id: Mapped[int | None] = mapped_column(default=None)
+    scanner: Mapped[str | None] = mapped_column(String(50), default=None)
+    rule_id: Mapped[str | None] = mapped_column(String(300), default=None)
+    dismissed_by: Mapped[str] = mapped_column(String(200))
+    dismissed_at: Mapped[datetime.datetime] = mapped_column(default=utcnow)
 
 
 class AiState(Base):

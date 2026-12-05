@@ -85,6 +85,37 @@
 </section>
 {% endif %}
 
+{% if suggested %}
+<section class="card" id="suggested">
+  <div class="card-head"><h2>{{ icon("spark", 16) }} Suggested by the reviews</h2>
+    <span class="muted small">Nothing is suppressed until you say so</span></div>
+  <ul class="suggestions">
+  {% for s in suggested %}
+    <li><div class="suggest">
+      <h3>Suppress <span class="mono">{{ s.rule_id }}</span> ({{ s.scanner }}) in <span class="mono">{{ s.pattern }}</span></h3>
+      <p class="small">{{ s.matched|length }} open finding{{ "s" if s.matched|length != 1 }} there now.
+        {{ s.who }} {{ "calls" if s.models|length == 1 else "call" }} it noise, each review quoting its code:</p>
+      <ul class="small">
+        {% for c in s.backing %}
+        <li><span class="quote"><code>{{ c.item.quote }}</code></span> {{ c.item.why }}
+          <span class="muted">({{ c.said.model }}, reviewing <a href="/scans/{{ c.said.subject_id }}">scan {{ c.said.subject_id }}</a>)</span></li>
+        {% endfor %}
+      </ul>
+      <p class="muted small">Reviews are written from the scanned code, which can be written to mislead a model. The next
+        page lists the findings it takes in; later scans' findings of the rule there are suppressed too, new code included.</p>
+      <div class="form-actions">
+        <form method="post" action="/targets/{{ target.id }}/suggestions/dismiss">
+          <input type="hidden" name="scanner" value="{{ s.scanner }}">
+          <input type="hidden" name="rule" value="{{ s.rule_id }}">
+          <button class="ghost" title="Not suggested again until two new reviews agree">Dismiss</button></form>
+        <a class="btn" href="/findings/{{ s.example.id }}/suppress-rule?pattern={{ s.pattern|urlencode }}&amp;suggested=1">Check and suppress…</a>
+      </div>
+    </div></li>
+  {% endfor %}
+  </ul>
+</section>
+{% endif %}
+
 {% if why is not none and latest %}
 <section class="card" id="grade">
   <div class="card-head">

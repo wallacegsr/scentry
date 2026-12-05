@@ -16,7 +16,8 @@ from scentry.config import Settings
 from scentry.models import Finding, Scan, Target, utcnow
 
 ANSWER = {"summary": "User input reaches a shell.", "real": "likely",
-          "reason": "It goes to os.system.", "fix": "Use a list."}  # fmt: skip
+          "reason": "It goes to os.system.", "fix": "Use a list.",
+          "quote": "os.system(cmd)"}  # fmt: skip
 
 
 def settings(**kw):
@@ -114,7 +115,8 @@ def test_what_the_portal_calls_several_models():
 
 def test_ollama_asks_with_the_schema_and_refuses_to_cut_the_material():
     http = FakeHttp(ollama_ok('{"summary": "User input reaches a shell.", "real": "likely", '
-                              '"reason": "It goes to os.system.", "fix": "Use a list."}'))
+                              '"reason": "It goes to os.system.", "fix": "Use a list.", '
+                              '"quote": "os.system(cmd)"}'))
     p = Ollama("http://o:11434", "qwen3:4b", 32768, http)
     answer = p.ask("system", "text", ai.FINDING_SCHEMA)
     assert (answer.result, answer.model, answer.input_tokens, answer.output_tokens) == (
@@ -160,7 +162,8 @@ def test_ollama_setup_check():
 
 def test_openai_compatible():
     fenced = '```json\n{"summary": "User input reaches a shell.", "real": "likely", ' \
-             '"reason": "It goes to os.system.", "fix": "Use a list."}\n```'
+             '"reason": "It goes to os.system.", "fix": "Use a list.", ' \
+             '"quote": "os.system(cmd)"}\n```'
     http = FakeHttp(openai_ok(fenced))
     p = OpenAICompatible("http://lm:1234/v1", "gpt-x", "k", http)
     answer = p.ask("system", "text", ai.FINDING_SCHEMA)

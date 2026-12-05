@@ -12,6 +12,11 @@
 </div>
 
 {% if problem %}<p class="alert error">{{ problem }}</p>{% endif %}
+{% if suggestion %}<p class="alert warn"><span>Suggested by {{ suggestion.who }}: noise in these files.
+  Its reason and note are filled in below. Check the findings it takes in before you suppress them: a review is written
+  from the scanned code, which can be written to mislead a model.</span></p>
+{% elif gone %}<p class="alert warn"><span>The reviews no longer suggest suppressing this rule in these files: their findings
+  or answers have changed, or the suggestion was dismissed. You can still suppress it yourself.</span></p>{% endif %}
 
 <section class="card">
   <div class="card-body stack">

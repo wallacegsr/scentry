@@ -106,7 +106,31 @@
     {%- if ai.said and ai.said[0] != "one" %}{{ ai_pill(ai.said) }}{% endif %}</div>
   <div class="card-body">
     {{ ai_answers(ai, "/findings/" ~ f.id ~ "/explain", "Explain", "explain",
-                  "this finding (its message and the short code excerpt) and says what it means here and what to do") }}
+                  "this finding (its message and the short code excerpt) and says what it means here and what to do",
+                  can_suggest) }}
+    {% if suggestion %}
+    <div class="suggest" id="suggested">
+      <h3>Suggested: suppress it as a false positive</h3>
+      <p class="small">{{ suggestion.who }} {{ "calls" if suggestion.models|length == 1 else "call" }} it probably harmless here, each answer quoting its code:</p>
+      <ul class="small">
+        {% for s in suggestion.backing %}
+        <li><span class="quote"><code>{{ s.result.quote }}</code></span> {{ s.result.reason }}
+          <span class="muted">({{ s.model }}, {{ when(s.at) }})</span></li>
+        {% endfor %}
+      </ul>
+      <p class="muted small">Their answers come from the scanned code, which can be written to mislead a model: read the code
+        above before you agree. It comes back for review in {{ default_days }} days.</p>
+      <div class="form-actions">
+        <form method="post" action="/findings/{{ f.id }}/suggestion/dismiss">
+          <button class="ghost" title="Not suggested again until two new answers agree">Dismiss</button></form>
+        <form method="post" action="/findings/{{ f.id }}/suppress">
+          <input type="hidden" name="reason" value="false_positive">
+          <input type="hidden" name="note" value="{{ suggestion.note }}">
+          <input type="hidden" name="days" value="{{ default_days }}">
+          <button>Suppress as a false positive</button></form>
+      </div>
+    </div>
+    {% endif %}
   </div>
 </section>
 {% endif %}

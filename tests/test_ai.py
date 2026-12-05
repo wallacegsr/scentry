@@ -17,7 +17,8 @@ from scentry.config import Settings
 from scentry.models import AiNote, AiState, Finding, Scan, Target, utcnow
 
 FINDING_ANSWER = {"summary": "User input reaches a shell.", "real": "likely",
-                  "reason": "It goes to os.system.", "fix": "Use a list."}  # fmt: skip
+                  "reason": "It goes to os.system.", "fix": "Use a list.",
+                  "quote": "os.system(cmd)"}  # fmt: skip
 
 
 @pytest.fixture

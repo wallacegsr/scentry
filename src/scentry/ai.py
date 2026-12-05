@@ -9,6 +9,8 @@ short excerpts of code kept as evidence; never a checkout, never a token.
 The material comes from the scanned code, which may be written to mislead a reviewer. So
 the model gets no tools (an answer is text, nothing else happens), the material is fenced
 off and named as data, and the portal shows every answer as the model's, possibly wrong.
+Answers that agree, each quoting the code, make a suggestion (suggest.py), which a person
+accepts or turns down: nothing is suppressed unasked.
 """
 
 from __future__ import annotations
@@ -93,8 +95,9 @@ FINDING_SCHEMA: dict[str, Any] = {
         "real": {"type": "string", "enum": ["likely", "unlikely", "unclear"]},
         "reason": {"type": "string"},
         "fix": {"type": "string"},
+        "quote": {"type": "string"},  # from the evidence: checked (suggest.quoted)
     },
-    "required": ["summary", "real", "reason", "fix"],
+    "required": ["summary", "real", "reason", "fix", "quote"],
     "additionalProperties": False,
 }
 
@@ -104,12 +107,22 @@ _ITEM = {
     "required": ["title", "why"],
     "additionalProperties": False,
 }
+# A rule that is noise in some files, as a rule suppression would name it, and the code
+# that shows it: two reviews that agree make a suggestion (suggest.py).
+_NOISE = {
+    "type": "object",
+    "properties": {"title": {"type": "string"}, "why": {"type": "string"},
+                   "scanner": {"type": "string"}, "rule": {"type": "string"},
+                   "files": {"type": "string"}, "quote": {"type": "string"}},
+    "required": ["title", "why", "scanner", "rule", "files", "quote"],
+    "additionalProperties": False,
+}  # fmt: skip
 SCAN_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "overview": {"type": "string"},
         "priorities": {"type": "array", "items": _ITEM},
-        "noise": {"type": "array", "items": _ITEM},
+        "noise": {"type": "array", "items": _NOISE},
         "advice": {"type": "string"},
     },
     "required": ["overview", "priorities", "noise", "advice"],
@@ -141,7 +154,9 @@ reason: why you think so, in 1 to 3 sentences, pointing at the evidence.
 fix: what to do, in 1 to 4 sentences. For their own code: how to fix it, or what to check. \
 For someone else's code or an add-on: whether it matters, and what they can do
 (update, wait for a fix, ask the\
-author, avoid it)."""
+author, avoid it).
+quote: the code your answer rests on, copied exactly from the Evidence above (not from \
+the message): a few words to a line, as written there. Empty if there is no evidence."""
 
 SCAN_ASK = """Review this scan as a whole. The findings are listed by rule: one rule \
 may be found in many places, and costs the score once however many. Answer with:
@@ -151,7 +166,11 @@ priorities: up to 5 findings or rules to look at first, most important first; ti
 names the rule or finding as listed, why says what makes it matter.
 noise: up to 5 rules or findings that are probably false positives or harmless here, \
 with why; empty if none stand out. A rule its scanner rates low confidence often flags \
-code that is fine, but judge it by the evidence.
+code that is fine, but judge it by the evidence. For a rule, also give scanner and rule \
+exactly as listed; files: a path pattern for the files it is noise in, such as \
+docs/blog/** or tests/ (a folder ends in /; never every file); and quote: code copied \
+exactly from the evidence of one of its examples (not from a message) that shows it is \
+harmless. Leave scanner, rule, files and quote empty for a single finding.
 advice: what to do next, in 1 to 4 sentences. For their own code: the fixes that matter \
 most. For someone else's code or an add-on: whether it looks fine to use, install or \
 keep, or what to watch for. Scentry doesn't honour a repository's own ignore files, \
@@ -222,8 +241,9 @@ def agreement(notes: list[AiNote]) -> tuple[str, int] | None:
 def request(session: Session, kind: str, subject_id: int, target_id: int,
             user: str | None, slot: int = 1) -> AiNote:  # fmt: skip
     """Ask a model for an explanation (again). One note per finding or scan from each
-    model; asking it again replaces its answer. A request already waiting is left as it
-    is."""
+    model; asking it again replaces its answer, keeping the one before it: one model's
+    two answers that agree can back a suggestion (suggest.py). A request already waiting
+    is left as it is."""
     if kind not in KINDS:
         raise ValueError(kind)
     note = note_for(session, kind, subject_id, slot)
@@ -232,6 +252,9 @@ def request(session: Session, kind: str, subject_id: int, target_id: int,
         session.add(note)
     elif note.status in PENDING:
         return note
+    elif note.status == "done" and note.result:
+        note.earlier = {"result": note.result, "model": note.model,
+                        "at": (note.finished_at or note.requested_at).isoformat()}  # fmt: skip
     note.status, note.requested_by, note.requested_at = "queued", user, utcnow()
     note.started_at = note.finished_at = None
     note.result = note.error = note.model = None
