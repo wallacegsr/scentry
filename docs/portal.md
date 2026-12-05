@@ -67,6 +67,15 @@ finding of that rule a scan opens in those files is suppressed as it's found, ne
 included, until the review date. The target's page lists these, with how many findings
 each covers, and **Remove** opens them again. A finding reopened by hand stays open.
 
+Someone else's code kept in a repository (folders such as `node_modules/`, `vendor/`,
+`third_party/`, `wwwroot/lib/` and `site-packages/`, and minified `.min.js` and `.min.css`
+files) is rarely yours to fix. A repository's **Settings** tab has **Skip vendored
+code**: its findings there, of any rule, are suppressed as *third party code*, now and
+as scans find them, and the Findings tab says how many. They're still scanned for, and
+listed under Suppressed; turning it off opens them again. A known vulnerability isn't
+skipped: a vulnerable package kept in the repository ships with it. As with any
+suppression, the grade follows at the next scan.
+
 ## A finding's page
 
 ![A finding in plain words](images/finding.png)

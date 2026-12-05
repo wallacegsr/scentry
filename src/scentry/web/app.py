@@ -1181,6 +1181,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         found = session.scalars(
             select(Finding).where(Finding.target_id == target.id, Finding.status == status)
         ).all()
+        vendored = session.scalar(select(func.count()).where(
+            Finding.target_id == target.id, Finding.status == "suppressed",
+            Finding.suppression_reason == findings.VENDORED_REASON))  # fmt: skip
         # Rules suppressed in some files, and how many findings each keeps suppressed.
         covered = dict(session.execute(
             select(Finding.rule_suppression_id, func.count())
@@ -1265,6 +1268,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     ai_auto_default=(st.auto_review if (st := session.get(AiState, 1)) else "off"),
                     app=app_info, app_scan=shown,
                     picking=status == "open", ticked=params.get("select") == "all",
+                    vendored=vendored,
                     tick_all=f"?{urlencode([*unticked, ('select', 'all')])}#findings",
                     untick=f"?{urlencode(unticked)}#findings",
                     problems=problems, problems_shown=PROBLEMS_SHOWN,
@@ -1382,6 +1386,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         target.head_checked_at = None  # look straight away
         session.commit()
         return RedirectResponse(target_tab(target_id, "settings", "commits", "#commits"), 303)
+
+    @app.post("/targets/{target_id}/vendored")
+    def target_vendored(target_id: int, on: str = Form(...), session: Session = session_dep,
+                        user: str = user_dep):  # fmt: skip
+        """Suppress the findings in someone else's code kept in the repository, or stop:
+        the ones it suppressed open again."""
+        target = get_target(session, target_id)
+        if on not in ("on", "off") or target.profile != "owned":
+            raise HTTPException(400)
+        target.skip_vendored = on == "on"
+        findings.apply_vendored(session, target)
+        session.commit()
+        return RedirectResponse(target_tab(target_id, "settings", "vendored", "#vendored"), 303)
 
     @app.post("/targets/{target_id}/mine")
     def target_mine(target_id: int, on: str = Form(...), session: Session = session_dep,
@@ -1730,6 +1747,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 f.rule_suppression_id = None
             elif other := next((r for r in others if findings.covers(r, f, now)), None):
                 findings.suppress_by_rule(f, other)
+            elif findings.skips_vendored(f.target, f):
+                findings.suppress_vendored(f)
             else:
                 f.status, f.suppressed_until, f.rule_suppression_id = "open", None, None
         target_id = rule.target_id

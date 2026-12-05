@@ -175,6 +175,10 @@
       Search first to tick one kind: a rule's name, a file, a scanner.</span>
   </form>
   {% endif %}
+  {% if vendored and status == "open" %}
+  <p class="card-body muted small vendored-note">{{ vendored }} more {{ "is" if vendored == 1 else "are" }} in vendored code, and
+    suppressed: <a href="?tab=settings#vendored">Skip vendored code</a> is on.</p>
+  {% endif %}
   {% if look == "rules" %}
   {{ sort_by(table, [("severity", "Severity"), ("title", "Problem"), ("where", "Where"), ("scanner", "Scanner"), ("seen", "First seen"), ("last", "Last seen")]) }}
   {% if rule_groups %}
@@ -446,6 +450,25 @@
   {% endif %}
 
   {% if target.profile == "owned" %}
+  <section class="setting" id="vendored">
+    <div class="setting-about"><h2>Vendored code</h2>
+      <p class="muted small">Someone else's code kept in the repository: folders such as node_modules/, vendor/,
+        third_party/ and wwwroot/lib/, and minified .min.js and .min.css files. Its findings are rarely yours to fix.</p>
+      {{ saved_note("vendored") }}</div>
+    <div class="stack">
+      <p class="small">{% if target.skip_vendored %}<span class="pill good">On</span> Its findings are suppressed as
+        third party code{% if vendored %}: {{ vendored }} now{% endif %}.
+        {%- else %}<span class="pill">Off</span> Its findings count like any other.{% endif %}</p>
+      <p class="small muted">Skipped findings are still scanned for, and listed under Suppressed; turning this off opens
+        them again. Known vulnerabilities aren't skipped: a vulnerable package kept in the repository ships with it.
+        The grade follows at the next scan.</p>
+      <form method="post" action="/targets/{{ target.id }}/vendored">
+        <input type="hidden" name="on" value="{{ 'off' if target.skip_vendored else 'on' }}">
+        <button class="ghost">{{ icon("eye", 16) }} {{ "Stop skipping vendored code" if target.skip_vendored else "Skip vendored code" }}</button>
+      </form>
+    </div>
+  </section>
+
   <section class="setting" id="listing">
     <div class="setting-about"><h2>Listed under</h2>
       <p class="muted small">Repositories › Mine is your own code; › Others, code you depend on or are checking.</p>

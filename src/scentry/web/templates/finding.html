@@ -24,7 +24,10 @@
   </div>
 </div>
 
-{% if f.status == "suppressed" %}
+{% if f.status == "suppressed" and f.suppression_reason == "third_party_code" %}
+<p class="alert warn small">Third party code: {{ f.suppression_note }} Suppressed by this repository's
+  <a href="/targets/{{ target.id }}?tab=settings#vendored">Skip vendored code</a> setting, for as long as it's on.</p>
+{% elif f.status == "suppressed" %}
 <p class="alert warn small">{{ (f.suppression_reason or "")|replace("_", " ")|capitalize }} by {{ f.suppressed_by }}
   {%- if by_rule %}, for this rule in files matching <code>{{ by_rule.pattern }}</code>
   (<a href="/targets/{{ target.id }}?tab=findings&amp;status=suppressed#rules">rules suppressed in {{ target.name }}</a>){% endif %}:

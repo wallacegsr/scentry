@@ -71,6 +71,74 @@ def suppress_by_rule(f: Finding, rule: RuleSuppression) -> None:
     f.suppressed_by, f.suppressed_until = rule.created_by, rule.until
 
 
+# --- someone else's code, kept in the repository --------------------------------------
+
+# Folders that hold other projects' code, at any depth: a package manager's, or copied
+# in by hand. And minified files, which are built rather than written.
+VENDORED_FOLDERS = frozenset({
+    "node_modules", "bower_components", "jspm_packages", "vendor", "vendors",
+    "third_party", "third-party", "thirdparty", "site-packages", "dist-packages",
+})  # fmt: skip
+MINIFIED = (".min.js", ".min.mjs", ".min.css")
+VENDORED_REASON = "third_party_code"
+VENDORED_BY = "the Skip vendored code setting"
+
+
+def vendored(path: str | None) -> str | None:
+    """Why a file is someone else's code kept in the repository: the folder that makes
+    it so ("web/node_modules/", "wwwroot/lib/"), or "a minified file". None when it is
+    the repository's own."""
+    if not path:
+        return None
+    parts = path.split("/")
+    for i, part in enumerate(parts[:-1]):
+        name = part.lower()
+        if name in VENDORED_FOLDERS or (name == "lib" and i and parts[i - 1].lower() == "wwwroot"):
+            return "/".join(parts[: i + 1]) + "/"
+    return "a minified file" if parts[-1].lower().endswith(MINIFIED) else None
+
+
+def skips_vendored(target: Target, f: Finding) -> bool:
+    """Whether the target's Skip vendored code setting suppresses the finding. Never a
+    known vulnerability: a vulnerable package kept in the repository ships with it."""
+    return bool(target.skip_vendored and not f.vulns and vendored(f.file))
+
+
+def suppress_vendored(f: Finding) -> None:
+    where = vendored(f.file) or ""
+    f.status, f.suppressed_until, f.rule_suppression_id = "suppressed", None, None
+    f.suppression_reason, f.suppressed_by = VENDORED_REASON, VENDORED_BY
+    f.suppression_note = (f"{where} holds someone else's code." if where.endswith("/")
+                          else "A minified file: built, not written by hand.")  # fmt: skip
+
+
+def apply_vendored(session: Session, target: Target, now: datetime.datetime | None = None) -> int:
+    """Bring the target's findings in line with its Skip vendored code setting. On: its
+    open findings in vendored code are suppressed. Off: those the setting suppressed open
+    again, unless one of its rule suppressions takes them in. How many changed."""
+    now = now or utcnow()
+    changed = 0
+    rows = session.scalars(select(Finding).where(Finding.target_id == target.id)).all()
+    if target.skip_vendored:
+        for f in rows:
+            if f.status == "open" and skips_vendored(target, f):
+                suppress_vendored(f)
+                changed += 1
+        return changed
+    rules = [r for r in session.scalars(select(RuleSuppression).where(
+        RuleSuppression.target_id == target.id).order_by(RuleSuppression.id)) if r.active(now)]
+    for f in rows:
+        if f.status != "suppressed" or f.suppression_reason != VENDORED_REASON:
+            continue
+        changed += 1
+        if rule := next((r for r in rules if covers(r, f, now)), None):
+            suppress_by_rule(f, rule)
+        else:
+            f.status = "open"
+            f.suppression_reason = f.suppression_note = f.suppressed_by = None
+    return changed
+
+
 def fingerprint(f: RawFinding) -> str:
     """Stable across rescans: the scanner's own id when it has one, otherwise the rule,
     the file and the matched text. The line number is used only as a last resort, so
@@ -95,7 +163,8 @@ def reconcile(
     """Fold one scan's results into the target's findings.
 
     - new fingerprint -> open; seen again after being fixed -> reopened; either way
-      suppressed instead, when a rule suppression covers it
+      suppressed instead, when a rule suppression covers it or it is in vendored code
+      the target skips
     - a suppression past its expiry -> open again, for another look
     - open and not reported any more -> fixed, but only if the scanner that found it
       ran successfully this time (a broken scanner fixes nothing)
@@ -152,9 +221,11 @@ def reconcile(
             f.vulns, f.details, f.confidence = raw.vulns, raw.details, raw.confidence
             f.last_seen_at, f.last_seen_scan_id = now, scan.id
 
-    for f in opened:  # not announced, not counted: a rule suppression covers it
+    for f in opened:  # not announced, not counted: a suppression covers it
         if rule := next((r for r in rules if covers(r, f, now)), None):
             suppress_by_rule(f, rule)
+        elif skips_vendored(target, f):
+            suppress_vendored(f)
     for fp, f in existing.items():
         if fp not in seen and f.status == "open" and f.scanner in ran_ok:
             f.status = "fixed"

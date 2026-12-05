@@ -75,6 +75,11 @@ class Target(Base):
     # ("1", "2", "3"). None: SCENTRY_AI_AUTO_REVIEW, as the ai service says (AiState 1).
     ai_review: Mapped[str | None] = mapped_column(String(10), default=None)
 
+    # A repository: its findings in someone else's code kept in it (node_modules/, vendor/,
+    # minified files: findings.vendored) are suppressed as third party code, by the
+    # setting, until it's turned off. A known vulnerability never is.
+    skip_vendored: Mapped[bool] = mapped_column(default=False, server_default=false())
+
     @property
     def update_offered(self) -> bool:
         return bool(
