@@ -89,6 +89,9 @@ class SarifScanner(Scanner):
     def not_applicable(self, res: proc.Result) -> bool:
         return False
 
+    def prepare(self, doc: Any, ctx: ScanContext) -> None:
+        """A look at the report, to change it where needed, before it is read."""
+
     def run(self, ctx: ScanContext) -> ScannerRun:
         out = ctx.out_dir / f"{self.name}.sarif"
         res = proc.run(self.command(ctx, out), cwd=ctx.tree, timeout=ctx.settings.scanner_timeout)
@@ -99,6 +102,7 @@ class SarifScanner(Scanner):
         except (OSError, ValueError):
             tail = res.stderr.strip()[-400:]
             return ScannerRun(self.name, "error", f"no report (exit {res.returncode}): {tail}")
+        self.prepare(doc, ctx)
         findings = sarif.parse(doc, self.name, ctx.tree, floor=self.severity_floor)
         return ScannerRun(self.name, "ok", findings=findings)
 

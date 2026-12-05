@@ -65,6 +65,8 @@
       <pre>{% for text, name in pieces %}{% if name %}<span class="hidden-char" title="{{ name }}">{{ text }}</span>{% else %}{{ text }}{% endif %}{% endfor %}</pre>
       {% if pieces|selectattr(1)|list %}<p class="muted small">A mark like <span class="hidden-char">&lt;U+202E&gt;</span> is a character the code holds but doesn't show:
         a direction override can make code read differently from how it runs. Its name is in the mark's tooltip.</p>{% endif %}
+      {% if f.scanner == "gitleaks" and "[secret: " in f.evidence %}<p class="muted small">The secret itself is never kept:
+        a note like [secret: 40 hex digits] stands in for it, saying how long it is and what kind of characters it has.</p>{% endif %}
       {% endif %}
       {% if not (f.message or f.evidence) %}<p class="muted">The scanner gave no more detail.</p>{% endif %}
       {% if rule %}<p class="muted small">The plain words are Barkley's, the same for every app with this finding.</p>{% endif %}

@@ -70,7 +70,7 @@ def vulns(ids: list[Any], package: Any = None) -> dict | None:
     return {"package": pkg, "groups": [group[:20]]}
 
 
-def _relative(uri: str, tree: Path | None) -> str:
+def relative(uri: str, tree: Path | None) -> str:
     """A result's file, relative to the scanned tree. Some tools (osv-scanner) give the
     absolute path, which would hold the scan's random work directory and change every
     finding's fingerprint on every scan."""
@@ -186,7 +186,7 @@ def parse(
             if locations:
                 phys = (locations[0] or {}).get("physicalLocation") or {}
                 uri = (phys.get("artifactLocation") or {}).get("uri") or ""
-                file = _relative(str(uri), tree) or None
+                file = relative(str(uri), tree) or None
                 region = phys.get("region") or {}
                 line = region.get("startLine") if isinstance(region.get("startLine"), int) else None
                 snippet = _text(region.get("snippet"))

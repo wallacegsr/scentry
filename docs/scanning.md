@@ -11,7 +11,7 @@
 | Scanner | Looks for | Runs on |
 |---|---|---|
 | [Semgrep](https://semgrep.dev) | Insecure code patterns, most languages | Repositories |
-| [Gitleaks](https://github.com/gitleaks/gitleaks) | Secrets, through the whole git history (values redacted; the latest commit only for a repository too big to clone whole) | Repositories |
+| [Gitleaks](https://github.com/gitleaks/gitleaks) | Secrets, through the whole git history ([values never kept](#rules-that-hold-everywhere); the latest commit only for a repository too big to clone whole) | Repositories |
 | [OSV-Scanner](https://github.com/google/osv-scanner) | Known-vulnerable dependencies | Repositories |
 | [Trivy](https://trivy.dev) | Dockerfile, compose, Kubernetes, Terraform misconfiguration | Repositories |
 | [zizmor](https://github.com/zizmorcore/zizmor) | GitHub Actions workflow weaknesses | Repositories with workflows |
@@ -38,6 +38,14 @@ off.
   needs a reason and comes back for review after 90 days by default.
 - **A finding is only marked fixed when the scanner that found it ran successfully**
   and no longer reports it.
+- **A secret's value is never kept.** Gitleaks reports it, and Scentry uses it only to
+  find the secret on its line. The finding keeps that line, cut to the part around the
+  secret, with the value (and any other secret Gitleaks found that shows there)
+  replaced by a note of its length and the kind of characters in it:
+  `api_key = "[secret: 40 hex digits]"`, or *looks like a placeholder* for a value
+  such as `${API_KEY}`. That's usually enough to tell a real key from a hash or an
+  example. A line holding a secret that isn't there as written (Gitleaks decodes
+  base64, say) isn't kept at all, only the note.
 
 ## How a repository is graded
 

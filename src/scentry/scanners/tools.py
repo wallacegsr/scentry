@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
-from scentry import proc
+from scentry import leaks, proc
 from scentry.scanners.base import SarifScanner, ScanContext, ScannerRun
 
 
@@ -28,14 +29,28 @@ class Semgrep(SarifScanner):
 
 
 class Gitleaks(SarifScanner):
-    """Secrets, through the whole git history when there is one. Values are redacted. A
-    repository fetched as its latest commit only comes without .git: its files then."""
+    """Secrets, through the whole git history when there is one. A repository fetched as
+    its latest commit only comes without .git: its files then.
+
+    Its report holds each secret's value, used to blank the secret on the line a finding
+    keeps (leaks.blank) and never kept itself. The report file is removed once read."""
 
     name = executable = "gitleaks"
     severity_floor = "high"
 
+    def prepare(self, doc: Any, ctx: ScanContext) -> None:
+        leaks.blank(doc, ctx.tree, ctx.settings.scanner_timeout)
+
     def run(self, ctx: ScanContext) -> ScannerRun:
-        run = super().run(ctx)
+        try:
+            run = super().run(ctx)
+        finally:
+            (ctx.out_dir / f"{self.name}.sarif").unlink(missing_ok=True)
+        for f in run.findings:
+            # Its evidence was "REDACTED" before it was the secret's line, and a finding
+            # outside the git history (which has no id of Gitleaks') was told apart by it:
+            # it still is, so a finding keeps its identity and its suppression.
+            f.fingerprint_hint = f.fingerprint_hint or "REDACTED"
         if ctx.shallow and run.state == "ok":
             run.detail = "the latest commit's files only: older commits weren't fetched"
         return run
@@ -43,7 +58,7 @@ class Gitleaks(SarifScanner):
     def command(self, ctx: ScanContext, out: Path) -> list[str]:
         mode = "git" if ctx.tree and (ctx.tree / ".git").exists() else "dir"
         cmd = [
-            "gitleaks", mode, "--redact", "--no-banner", "--exit-code", "0",
+            "gitleaks", mode, "--no-banner", "--exit-code", "0",
             "--report-format", "sarif", "--report-path", str(out),
         ]  # fmt: skip
         if not ctx.settings.honor_repo_ignores:

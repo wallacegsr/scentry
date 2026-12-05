@@ -64,6 +64,10 @@ PACKAGE_VULNS = 8  # a vulnerable package's vulnerabilities named
 MAX_SUPPRESSED = 10  # suppressed rules listed
 MESSAGE_CHARS = 800
 EVIDENCE_CHARS = 1500
+BLANKED_NOTE = ("A secret's value is never shown: its evidence is the line it is on, with "
+               "the value replaced by a note such as [secret: 40 hex digits], its length "
+               "and the kind of characters in it, and \"looks like a placeholder\" when "
+               "the value reads like one.")
 
 SYSTEM = """\
 You help the person running Scentry, a self-hosted security scanner, understand its \
@@ -298,6 +302,8 @@ def finding_prompt(session: Session, f: Finding) -> tuple[str, dict]:
                 *_finding_lines(f, evidence=EVIDENCE_CHARS)]  # fmt: skip
     if f.same_as is not None:
         material.append("Another finding already reports the same vulnerability.")
+    if f.scanner == "gitleaks" and f.evidence:
+        material.append(BLANKED_NOTE)
     text = ("<material>\n" + "\n".join(material) + "\n</material>\n\n"
             + FINDING_ASK[kind(target)] + "\n" + FINDING_FIELDS)  # fmt: skip
     return text, FINDING_SCHEMA
@@ -522,7 +528,7 @@ def _by_rule(found: list[Finding], *, scored: bool) -> list[str]:
             for s in findings.DEDUCTIONS if rules[s])
             + f"; {sum(off.values())} in all.")  # fmt: skip
     if any(f.scanner == "gitleaks" for f in found):
-        lines.append("Secrets are redacted: a secret's evidence never shows its value.")
+        lines.append(BLANKED_NOTE)
     twins = sum(1 for f in open_ if f.same_as is not None)
     rules, packages = _entries(issues, by_rule)
     lines.append(f"Open findings: {len(open_)}, under {_plural(len(issues), 'rule')}"
