@@ -309,6 +309,85 @@ def test_grade_counts_each_problem_once():
     assert findings.grade(unpinned + twin + [poison], True) == (80, "B")
 
 
+def test_a_rule_its_scanner_is_unsure_of_counts_a_step_lower():
+    def rated(rule, severity, confidence="low", **kw):
+        r = raw(rule, severity=severity, **kw)
+        r.confidence = confidence
+        return r
+
+    ci = ".github/workflows/ci.yml"
+    poison = rated("cache-poisoning", "high", file=ci, scanner="zizmor")
+    [i] = findings.issues([poison])
+    assert (i.severity, i.counted, i.unsure, i.deduction) == ("high", "medium", True, 3)
+    assert findings.grade([poison], True) == (97, "A")  # counted as a medium: no cap
+    # One place it's sure of, and the rule counts in full.
+    [i] = findings.issues([poison, rated("cache-poisoning", "high", "high", file="b.yml",
+                                         scanner="zizmor")])  # fmt: skip
+    assert (i.counted, i.unsure, i.deduction) == ("high", False, 10)
+    # A scanner that doesn't rate it isn't unsure.
+    assert findings.issues([raw("x", severity="medium")])[0].deduction == 3
+    # The worst of its findings, each graded: a high it's unsure of, a medium it's sure of.
+    [i] = findings.issues([rated("r", "high", line=1), rated("r", "medium", None, line=2)])
+    assert (i.severity, i.counted, i.deduction) == ("high", "medium", 3)
+    # Another scanner's rule in the same places: the worse of the two, each graded.
+    twin = rated("mutable-action-tag", "medium", "high", file=ci, scanner="semgrep")
+    [i] = findings.issues([poison, twin])
+    assert i.also == ["semgrep: mutable-action-tag"] and (i.severity, i.counted) == (
+        "high", "medium")  # fmt: skip
+    # A critical it's unsure of is a high: capped at B, not D. A low one costs nothing.
+    assert findings.grade([rated("c", "critical")], True) == (89, "B")
+    assert findings.grade([rated("l", "low")], True) == (100, "A")
+
+
+def test_bandit_keeps_the_whole_call_as_its_finding_did(tmp_path):
+    """Bandit's snippet is the first line of a call that spans more: the finding keeps
+    the call, and its identity (made of that first line, as before)."""
+    tree = tmp_path / "t"
+    (tree / "scripts").mkdir(parents=True)
+    (tree / "scripts" / "icons.py").write_text(
+        "import subprocess\n"
+        "subprocess.run([\"magick\", str(out), \"-gravity\", \"center\",\n"
+        "                \"-trim\", \"+repage\", str(out)])\n"
+        "print('done')\n", encoding="utf-8")
+
+    def doc(end):
+        return {"runs": [{"tool": {"driver": {"rules": [{"id": "B607"}]}}, "results": [{
+            "ruleId": "B607", "message": {"text": "Starting a process with a partial path"},
+            "properties": {"issue_confidence": "HIGH", "issue_severity": "LOW"},
+            "locations": [{"physicalLocation": {
+                "artifactLocation": {"uri": "scripts/icons.py"},
+                "region": {"startLine": 2, "endLine": end, "snippet": {
+                    "text": 'subprocess.run(["magick", str(out), "-gravity", "center",\n'}}}}],
+        }]}]}  # fmt: skip
+
+    [before] = sarif.parse(doc(3), "bandit", tree)
+    [whole] = sarif.parse(doc(3), "bandit", tree, whole_lines=True)
+    assert before.evidence == 'subprocess.run(["magick", str(out), "-gravity", "center",'
+    assert whole.evidence.endswith('"center",\n                "-trim", "+repage", str(out)])')
+    assert findings.fingerprint(whole) == findings.fingerprint(before)
+    # A one-line result, or a file that isn't there: the snippet, as before.
+    [one] = sarif.parse(doc(2), "bandit", tree, whole_lines=True)
+    assert one.evidence == before.evidence and one.fingerprint_text is None
+    [gone] = sarif.parse(doc(3), "bandit", tmp_path / "elsewhere", whole_lines=True)
+    assert gone.evidence == before.evidence
+    # At most a few lines of a long one.
+    [long] = sarif.parse(doc(40), "bandit", tree, whole_lines=True)
+    assert len(long.evidence.splitlines()) == 3  # the file ends first
+    assert len(sarif._line_from(tree, "scripts/icons.py", 1, 1 + sarif.WHOLE_LINES)
+               .splitlines()) == 4  # fmt: skip
+
+
+def test_bandit_skips_rules_that_say_nothing_about_security():
+    from scentry.scanners.tools import Bandit, Gitleaks
+
+    assert Bandit.whole_lines and not Gitleaks.whole_lines
+    from types import SimpleNamespace
+
+    ctx = SimpleNamespace(settings=SimpleNamespace(honor_repo_ignores=False))
+    cmd = Bandit().command(ctx, Path("out.sarif"))
+    assert cmd[cmd.index("--skip") + 1] == "B101,B404"
+
+
 # --- queue ---------------------------------------------------------------------------
 
 

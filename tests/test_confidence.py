@@ -106,6 +106,10 @@ def test_shown_searchable_and_exported(tmp_path):
         page = client.get(f"/targets/{tid}?tab=findings&view={look}", auth=AUTH).text
         assert page.count(">low confidence</span>") == 1, look
         assert "high confidence" not in page, look
+    # The grade counts it a step lower, and says so.
+    page = client.get(f"/targets/{tid}", auth=AUTH).text
+    assert "semgrep: html.missing-integrity · low confidence: counted as low" in page
+    assert "A problem its scanner is unsure of (low confidence) counts a step lower." in page
     # A search for it finds just those.
     page = client.get(f"/targets/{tid}?tab=findings&view=table&q=low+confidence",
                       auth=AUTH).text  # fmt: skip
@@ -145,7 +149,8 @@ def test_the_models_are_told(tmp_path):
         assert "confidence" not in text.split("</material>")[0]
         text, _ = ai.scan_prompt(session, session.get(Scan, sid))
         assert ("Scanner and rule: semgrep, html.missing-integrity\nFound in 1 place, in 1 "
-                "file; costs the score 3 points\nFolders: docs/ (1)\nThe scanner's confidence "
+                "file; costs the score 1 point, as a low one (its scanner is unsure)\n"
+                "Folders: docs/ (1)\nThe scanner's confidence "
                 "in this rule: low\n") in text  # fmt: skip
         assert "A rule its scanner rates low confidence often flags code that is fine" in text
 

@@ -15,6 +15,7 @@ if TYPE_CHECKING:
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069]")
 _LEVELS = {"error": "high", "warning": "medium", "note": "low", "none": "info"}
 _MAX_LINE_FILE = 2_000_000
+WHOLE_LINES = 6  # the most lines of a result kept, where the scanner gives fewer
 
 
 def clean(text: Any, limit: int) -> str:
@@ -128,20 +129,27 @@ def _confidence(result: dict, rule: dict) -> str | None:
     return None
 
 
-def _line_from(tree: Path | None, file: str | None, line: int | None) -> str:
-    """The source line a finding points at, if it is safely inside the tree."""
+def _line_from(tree: Path | None, file: str | None, line: int | None,
+               last: int | None = None) -> str:  # fmt: skip
+    """The source line a finding points at (or the lines up to `last`), if it is safely
+    inside the tree."""
     if not (tree and file and line):
         return ""
+    last = max(line, last or line)
     try:
         path = (tree / file).resolve()
         if not path.is_relative_to(tree.resolve()) or not path.is_file():
             return ""
         if path.stat().st_size > _MAX_LINE_FILE:
             return ""
+        kept: list[str] = []
         with path.open(encoding="utf-8", errors="replace") as fh:
             for number, text in enumerate(fh, 1):
-                if number == line:
-                    return text
+                if number >= line:
+                    kept.append(text)
+                if number >= last:
+                    break
+        return "".join(kept)
     except OSError:
         pass
     return ""
@@ -166,8 +174,11 @@ def rule_details(rule: dict, title: str, message: str) -> dict | None:
 
 
 def parse(
-    doc: dict, scanner: str, tree: Path | None = None, *, floor: str | None = None
+    doc: dict, scanner: str, tree: Path | None = None, *, floor: str | None = None,
+    whole_lines: bool = False,
 ) -> list[RawFinding]:
+    """`whole_lines`: keep every line a result spans (up to WHOLE_LINES), read from the
+    file, where its snippet has fewer (SarifScanner.whole_lines)."""
     from scentry.scanners.base import RawFinding
 
     out: list[RawFinding] = []
@@ -180,7 +191,7 @@ def parse(
             rule_id = res.get("ruleId") or (rule or {}).get("id") or "unknown"
             rule = rule or by_id.get(rule_id) or {}
 
-            file = line = None
+            file = line = last = None
             snippet = ""
             locations = res.get("locations") or []
             if locations:
@@ -189,6 +200,7 @@ def parse(
                 file = relative(str(uri), tree) or None
                 region = phys.get("region") or {}
                 line = region.get("startLine") if isinstance(region.get("startLine"), int) else None
+                last = region.get("endLine") if isinstance(region.get("endLine"), int) else None
                 snippet = _text(region.get("snippet"))
             fps = res.get("partialFingerprints") or res.get("fingerprints") or {}
             # Semgrep without an account writes this placeholder instead of an id.
@@ -201,6 +213,13 @@ def parse(
             pkg = _PACKAGE.search(message)
             vuln = vulns([rule_id, *aliases], pkg[1] if pkg else None)
             details = rule_details(rule, title, message)
+            kept = evidence(snippet or _line_from(tree, file, line))
+            identity = None
+            if whole_lines and line and last and last > line:
+                whole = _line_from(tree, file, line, min(last, line + WHOLE_LINES - 1))
+                if len(whole.strip().splitlines()) > len(kept.splitlines()):
+                    identity = " ".join(unmarked(kept).split())  # as it was made before
+                    kept = evidence(whole)
 
             out.append(
                 RawFinding(
@@ -211,8 +230,9 @@ def parse(
                     message=clean(message, 2000),
                     file=clean(file, 1000) or None,
                     line=line,
-                    evidence=evidence(snippet or _line_from(tree, file, line)) or None,
+                    evidence=kept or None,
                     fingerprint_hint=hint,
+                    fingerprint_text=identity,
                     confidence=_confidence(res, rule),
                     vulns=vuln,
                     details=details,

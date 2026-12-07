@@ -25,6 +25,10 @@ class RawFinding:
     line: int | None = None
     evidence: str | None = None  # untrusted: text from the scanned code
     fingerprint_hint: str | None = None  # the scanner's own stable id, if it has one
+    # What the fingerprint is made of, when the evidence shows more than the scanner's
+    # own excerpt (all of a call it gives the first line of): that excerpt, so the
+    # finding keeps its identity, and its suppression.
+    fingerprint_text: str | None = None
     confidence: str | None = None  # high | medium | low: the scanner's own, if it rates it
     # A known vulnerability: {"package": name or None, "groups": [[id, alias, ...], ...]},
     # one group per vulnerability it reports. How findings of one vulnerability under
@@ -82,6 +86,9 @@ class SarifScanner(Scanner):
 
     report_on_stdout = False
     severity_floor: str | None = None  # e.g. a leaked secret is never below "high"
+    # Keep every line a result spans (a few at most), read from the file, where its
+    # snippet has fewer. Never for secrets: a key can span lines.
+    whole_lines = False
 
     def command(self, ctx: ScanContext, out: Path) -> list[str]:
         raise NotImplementedError
@@ -103,7 +110,8 @@ class SarifScanner(Scanner):
             tail = res.stderr.strip()[-400:]
             return ScannerRun(self.name, "error", f"no report (exit {res.returncode}): {tail}")
         self.prepare(doc, ctx)
-        findings = sarif.parse(doc, self.name, ctx.tree, floor=self.severity_floor)
+        findings = sarif.parse(doc, self.name, ctx.tree, floor=self.severity_floor,
+                               whole_lines=self.whole_lines)  # fmt: skip
         return ScannerRun(self.name, "ok", findings=findings)
 
 

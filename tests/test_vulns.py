@@ -223,6 +223,104 @@ def test_one_scanner_two_names_for_one_vulnerability(session, settings, target):
         "osv-scanner: CVE-2026-45409", "osv-scanner: GHSA-65pc-fj4g-8rjx"]  # fmt: skip
 
 
+def test_a_package_at_two_versions_is_one_problem(session, settings, target):
+    """Cargo.lock often holds a crate at several versions: one advisory, one problem,
+    and it isn't "also" itself."""
+    twice = []
+    for version in ("0.20.0", "0.25.1"):
+        f = osv("ttf-parser", "RUSTSEC-2026-0192", severity="medium")
+        f.message = f"Package 'ttf-parser@{version}' is vulnerable to 'RUSTSEC-2026-0192'."
+        twice.append(f)
+    scan(session, settings, target, Fixed("osv-scanner", twice))
+    rows = session.scalars(select(Finding).order_by(Finding.id)).all()
+    assert len(rows) == 2 and rows[1].same_as == rows[0].id
+    [issue] = findings.issues(rows)
+    assert issue.also == [] and issue.count == 1
+
+
+def _osv_run(tmp_path, settings, monkeypatch, sarif_doc, json_doc):
+    import json
+
+    from scentry.proc import Result
+    from scentry.scanners.base import ScanContext
+    from scentry.scanners.tools import OsvScanner
+
+    asked = []
+
+    def fake_run(cmd, cwd, **kw):
+        fmt = cmd[cmd.index("--format") + 1]
+        asked.append(fmt)
+        doc = sarif_doc if fmt == "sarif" else json_doc
+        if isinstance(doc, Exception):
+            raise doc
+        with open(cmd[cmd.index("--output") + 1], "w", encoding="utf-8") as fh:  # noqa: PTH123
+            json.dump(doc, fh)
+        return Result(1, "", "")
+
+    monkeypatch.setattr("scentry.scanners.base.proc.run", fake_run)
+    tree = tmp_path / "tree"
+    tree.mkdir(exist_ok=True)
+    return OsvScanner().run(ScanContext(settings, "owned", "x", None, tmp_path, tree)), asked
+
+
+def _rustsec(id_, mark, **extra):
+    return {"id": id_, "affected": [{"database_specific": {"informational": mark}}], **extra}
+
+
+def test_an_unmaintained_crate_is_graded_low(tmp_path, settings, monkeypatch):
+    import subprocess
+
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    found = osv_sarif(tree, ("instant", ("RUSTSEC-2024-0384",), None),
+                      ("serde_json", ("RUSTSEC-2026-0650",), None))  # fmt: skip
+    report = {"results": [{"packages": [
+        {"package": {"name": "instant"}, "vulnerabilities": [
+            _rustsec("RUSTSEC-2024-0384", "unmaintained")]},
+        {"package": {"name": "serde_json"}, "vulnerabilities": [
+            _rustsec("RUSTSEC-2026-0650", None)]},
+    ]}]}  # fmt: skip
+    run, asked = _osv_run(tmp_path, settings, monkeypatch, found, report)
+    assert asked == ["sarif", "json"] and run.state == "ok" and run.detail == ""
+    by_rule = {f.rule_id: f for f in run.findings}
+    notice, flaw = by_rule["RUSTSEC-2024-0384"], by_rule["RUSTSEC-2026-0650"]
+    assert (notice.severity, notice.category) == ("low", "unmaintained")
+    assert notice.message.endswith("it gets no fixes, but no flaw in it is known.")
+    assert notice.vulns is not None  # still a dependency's advisory: never suggested away
+    assert (flaw.severity, flaw.category) == ("medium", "")
+
+    # The JSON report couldn't be had: as before, and the scan says so.
+    run, _ = _osv_run(tmp_path, settings, monkeypatch, found,
+                      subprocess.TimeoutExpired("osv-scanner", 60))  # fmt: skip
+    assert run.state == "ok" and "unmaintained crate counts as a vulnerability" in run.detail
+    assert {f.severity for f in run.findings} == {"medium"}
+
+    # No Rust advisory: osv-scanner isn't asked twice.
+    plain = osv_sarif(tree, ("paramiko", ("CVE-2023-48795",), "5.9"))
+    _, asked = _osv_run(tmp_path, settings, monkeypatch, plain, report)
+    assert asked == ["sarif"]
+
+
+def test_rustsec_marks():
+    from scentry.scanners.tools import informational
+
+    report = {"results": [{"packages": [{"vulnerabilities": [
+        _rustsec("RUSTSEC-2024-0436", "unmaintained", aliases=["GHSA-aaaa-bbbb-cccc"]),
+        # Scored: a flaw, whatever it's marked.
+        _rustsec("RUSTSEC-2025-0001", "unmaintained", severity=[{"type": "CVSS_V3"}]),
+        _rustsec("RUSTSEC-2025-0002", "unsound"),
+        # Marked differently by two of its records: ordinary.
+        _rustsec("RUSTSEC-2025-0003", "unmaintained"), _rustsec("RUSTSEC-2025-0003", None),
+        {"id": "RUSTSEC-2025-0004", "affected": "not a list"}, {"no": "id"}, "junk",
+    ]}, "junk"]}, {"packages": None}]}  # fmt: skip
+    assert informational(report) == {
+        "RUSTSEC-2024-0436": "unmaintained", "GHSA-AAAA-BBBB-CCCC": "unmaintained",
+        "RUSTSEC-2025-0001": "", "RUSTSEC-2025-0002": "unsound", "RUSTSEC-2025-0003": "",
+        "RUSTSEC-2025-0004": ""}  # fmt: skip
+    for junk in (None, [], {"results": "x"}, {"results": [None]}):
+        assert informational(junk) == {}
+
+
 def test_target_page_says_which_finding_it_repeats(tmp_path):
     from fastapi.testclient import TestClient
 

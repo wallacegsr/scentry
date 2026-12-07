@@ -471,7 +471,9 @@ def _named(issue: findings.Issue) -> str:
 
 
 def _detailed(e: _Entry, *, scored: bool, examples: bool) -> list[str]:
-    cost = f"; costs the score {e.cost} points" if scored else ""
+    cost = f"; costs the score {_plural(e.cost, 'point')}" if scored else ""
+    if scored and not e.package and e.issues[0].unsure:
+        cost += f", as a {e.issues[0].counted} one (its scanner is unsure)"
     files = {f.file for f in e.found if f.file}
     if e.package:
         versions = sorted({m.group(1) for f in e.found
@@ -540,6 +542,8 @@ def _by_rule(found: list[Finding], *, scored: bool) -> list[str]:
         lines.append("How the score is worked out: it starts at 100, and each rule with open "
                      "findings costs points once, however many places it is found in: "
                      f"{', '.join(f'{s} {n}' for s, n in findings.DEDUCTIONS.items() if n)}. "
+                     "A finding its scanner rates low confidence counts a step lower (a high "
+                     "one as a medium). "
                      "Each known vulnerability in a dependency is a rule of its own. An open "
                      f"critical finding keeps the score at {findings.CAP_CRITICAL} or below, an "
                      f"open high one at {findings.CAP_HIGH} or below. It is never below "
@@ -547,9 +551,9 @@ def _by_rule(found: list[Finding], *, scored: bool) -> list[str]:
         off: Counter = Counter()
         rules: Counter = Counter()
         for i in issues:
-            off[i.severity] += i.deduction
-            rules[i.severity] += 1
-        lines.append("Points taken off, by severity: " + "; ".join(
+            off[i.counted] += i.deduction
+            rules[i.counted] += 1
+        lines.append("Points taken off, by the severity counted: " + "; ".join(
             f"{_plural(rules[s], s + ' rule')}, {off[s]} points"
             for s in findings.DEDUCTIONS if rules[s])
             + f"; {sum(off.values())} in all.")  # fmt: skip

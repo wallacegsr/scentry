@@ -234,7 +234,9 @@ def fingerprint(f: RawFinding) -> str:
     the file and the matched text. The line number is used only as a last resort, so
     code that merely moves keeps its finding (and its suppression). The text is taken
     without the marks of hidden characters, as it was kept before they were marked."""
-    text = " ".join(sarif.unmarked(f.evidence or "").split())
+    text = f.fingerprint_text
+    if text is None:
+        text = " ".join(sarif.unmarked(f.evidence or "").split())
     where = f.fingerprint_hint or text or str(f.line or "")
     digest = hashlib.sha256()
     for part in (f.scanner, f.rule_id, f.file or "", where):
@@ -390,6 +392,8 @@ def mark_duplicates(target_findings) -> None:
 # --- grading (profile "owned") -----------------------------------------------------
 
 DEDUCTIONS = {"critical": 25, "high": 10, "medium": 3, "low": 1, "info": 0}
+# A rule its scanner is unsure of in every place (low confidence) counts a step lower.
+STEP_DOWN = {"critical": "high", "high": "medium", "medium": "low", "low": "info"}
 CAP_CRITICAL = 69  # an open critical finding: D at best
 CAP_HIGH = 89  # an open high finding: no A
 CAP_INCOMPLETE = 89  # a scan with a missing or failed scanner: no A
@@ -408,10 +412,28 @@ class Issue:
     count: int
     places: frozenset = frozenset()  # (file, line) of each finding that has a file
     also: list[str] = field(default_factory=list)  # other scanners' rules, same places
+    # The severity it is graded at: the worst of its findings' (graded()); lower than
+    # `severity` where its scanners are unsure of the worst ones.
+    counted: str = ""
+
+    @property
+    def unsure(self) -> bool:
+        return SEVERITY_RANK.get(self.counted, 9) > SEVERITY_RANK.get(self.severity, 9)
 
     @property
     def deduction(self) -> int:
-        return DEDUCTIONS.get(self.severity, 0)
+        return DEDUCTIONS.get(self.counted or self.severity, 0)
+
+
+def graded(f) -> str:
+    """The severity a finding is graded at: a step lower when its scanner rates it low
+    confidence."""
+    return STEP_DOWN.get(f.severity, f.severity) if getattr(f, "confidence", None) == "low" \
+        else f.severity  # fmt: skip
+
+
+def _worse(a: str, b: str) -> str:
+    return a if SEVERITY_RANK.get(a, 9) <= SEVERITY_RANK.get(b, 9) else b
 
 
 def issues(open_findings) -> list[Issue]:
@@ -423,7 +445,9 @@ def issues(open_findings) -> list[Issue]:
       zizmor both report unpinned actions, for instance), at the worse severity.
     Rules that only share some places are different problems and stay apart.
     - a finding that reports only vulnerabilities another finding reports (`same_as`)
-      is that finding's issue, not one of its own.
+      is that finding's issue, not one of its own;
+    - a finding its scanner rates low confidence is graded a step lower: an issue counts
+      as the worst of its findings so graded (`counted`).
     """
     by_rule: dict[tuple[str, str], Issue] = {}
     by_id = {f.id: f for f in open_findings if getattr(f, "id", None) is not None}
@@ -435,8 +459,10 @@ def issues(open_findings) -> list[Issue]:
         key = (f.scanner, f.rule_id)
         issue = by_rule.get(key)
         if issue is None:
-            issue = by_rule[key] = Issue(f.scanner, f.rule_id, f.title, f.severity, 0)
+            issue = by_rule[key] = Issue(f.scanner, f.rule_id, f.title, f.severity, 0,
+                                         counted=graded(f))  # fmt: skip
         issue.count += 1
+        issue.counted = _worse(issue.counted, graded(f))
         if SEVERITY_RANK.get(f.severity, 9) < SEVERITY_RANK.get(issue.severity, 9):
             issue.severity, issue.title = f.severity, f.title
         if f.file:
@@ -446,9 +472,10 @@ def issues(open_findings) -> list[Issue]:
         issue = by_rule.get((holder.scanner, holder.rule_id)) if holder is not None else None
         if issue is None:
             continue
+        issue.counted = _worse(issue.counted, graded(f))
         also = f"{f.scanner}: {f.rule_id}"
-        if also not in issue.also:
-            issue.also.append(also)
+        if (f.scanner, f.rule_id) != (holder.scanner, holder.rule_id) and also not in issue.also:
+            issue.also.append(also)  # not the rule itself (a package at another version)
         if SEVERITY_RANK.get(f.severity, 9) < SEVERITY_RANK.get(issue.severity, 9):
             issue.severity = f.severity  # the worse of the two reports
     ordered = sorted(by_rule.values(), key=lambda i: (SEVERITY_RANK.get(i.severity, 9),
@@ -461,6 +488,7 @@ def issues(open_findings) -> list[Issue]:
             kept.append(issue)
         else:
             twin.also.append(f"{issue.scanner}: {issue.rule_id}")
+            twin.counted = _worse(twin.counted, issue.counted)
     return kept
 
 
@@ -468,7 +496,7 @@ def grade(open_findings, complete: bool) -> tuple[int, str]:
     """Deterministic: the same open findings always give the same score. Each issue
     (see `issues`) costs its severity's deduction once; the caps still apply."""
     found = issues(open_findings)
-    severities = {i.severity for i in found}
+    severities = {i.counted for i in found}
     score = max(0, 100 - sum(i.deduction for i in found))
     if "critical" in severities:
         score = min(score, CAP_CRITICAL)

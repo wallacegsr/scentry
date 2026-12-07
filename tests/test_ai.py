@@ -673,8 +673,8 @@ def test_a_scan_review_lists_findings_by_rule(session):
     assert "someone else's repository" in text
     assert "Open findings: 305, under 5 rules." in text
     assert "critical 25, high 10, medium 3, low 1" in text
-    assert ("Points taken off, by severity: 2 critical rules, 50 points; 3 high rules, 30 "
-            "points; 80 in all.") in text  # fmt: skip
+    assert ("Points taken off, by the severity counted: 2 critical rules, 50 points; 3 high "
+            "rules, 30 points; 80 in all.") in text  # fmt: skip
     assert "A secret's value is never shown: its evidence is the line it is on" in text
     # Severest first; the secret is one rule, with its count and folders, not 301 entries.
     assert text.index("Generic API key") < text.index("GCM")

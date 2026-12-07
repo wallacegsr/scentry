@@ -126,7 +126,8 @@
   <div class="card-body"><p class="muted small">Each problem counts once, however many places it is found in; two scanners
     reporting the same places count once. 100 − {{ deducted }} = {{ [100 - deducted, 0]|max }}
     {%- if latest.score < [100 - deducted, 0]|max %}, capped at {{ latest.score }}
-    ({% if why|selectattr("severity", "equalto", "critical")|list %}an open critical: D at best{% elif why|selectattr("severity", "equalto", "high")|list %}an open high: B at best{% else %}a scanner didn't finish{% endif %}){% endif %}.</p></div>
+    ({% if why|selectattr("counted", "equalto", "critical")|list %}an open critical: D at best{% elif why|selectattr("counted", "equalto", "high")|list %}an open high: B at best{% else %}a scanner didn't finish{% endif %}){% endif %}.
+    {%- if why|selectattr("unsure")|list %} A problem its scanner is unsure of (low confidence) counts a step lower.{% endif %}</p></div>
   <div class="table-wrap">
   <table>
     <thead><tr>
@@ -140,7 +141,8 @@
       <tr>
         <td>{{ sev(i.severity) }}</td>
         <td><a href="?tab=findings&amp;q={{ i.rule_id|urlencode }}">{{ i.title }}</a><div class="sub">{{ i.scanner }}: {{ i.rule_id }}
-          {%- for a in i.also %} · also {{ a }}{% endfor %}</div></td>
+          {%- for a in i.also %} · also {{ a }}{% endfor %}
+          {%- if i.unsure %} · low confidence: counted as {{ i.counted }}{% endif %}</div></td>
         <td class="num">{{ i.count }}</td>
         <td class="num">−{{ i.deduction }}</td>
       </tr>

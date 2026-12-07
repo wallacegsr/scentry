@@ -22,6 +22,11 @@ A repository that contains a Home Assistant integration gets both: the general
 scanners and the Home Assistant checks. `SCENTRY_DISABLED_SCANNERS` switches any of them
 off.
 
+Two of Bandit's rules are skipped, as they say nothing about security: B101 (`assert`,
+which every test uses) and B404 (importing `subprocess`: the calls that matter are
+reported on their own). Where Bandit points at a call that spans a few lines, the
+finding keeps all of it (up to six), not just its first line.
+
 ## Rules that hold everywhere
 
 - **Nothing scanned is ever run, built or installed.**
@@ -56,6 +61,17 @@ open critical caps the grade at D, an open high at B, and an incomplete scan at 
 90+, B 80+, C 70+, D 60+. The target's page shows the arithmetic, and its JSON export
 lists the problems. A rule's severity is the scanner's, unless you've
 [set it for every repository](portal.md#findings-and-suppressing-them).
+
+A finding its scanner rates **low confidence** (Semgrep, Bandit and zizmor rate theirs)
+counts a step lower: a high one as a medium, for 3 points and no cap; a low one for
+nothing. A problem counts as the worst of its findings graded so, so one place the
+scanner is sure of counts in full. The target's page marks a problem counted lower.
+
+A crate RustSec says is **unmaintained** is graded low. That's a notice, not a flaw:
+it won't get fixes, but nothing in it is known to be wrong. osv-scanner reports these
+as vulnerabilities, so when it finds a Rust advisory it is asked again for its JSON
+report, which carries RustSec's mark. If that fails, they stay as reported, and the
+scan's page says so.
 
 One vulnerability is one problem, whatever it is called. osv-scanner names it by its
 CVE, Barkley (for a repository that holds an HA integration) by its GHSA, in one finding
