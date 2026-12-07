@@ -1,5 +1,5 @@
 """Suggestions made from the models' answers, and the safeguards that keep one from
-standing: a quote from the code, two answers agreeing, none calling it real, nothing
+standing: a quote from the code, two opinions agreeing, none calling it real, nothing
 critical, and the person's say."""
 
 from __future__ import annotations
@@ -84,12 +84,29 @@ def test_a_finding_is_suggested_when_two_answers_agree_and_quote_its_code():
                                    _note(3, _answer("unclear"))])  # fmt: skip
 
 
+OTHER_WORDS = "It only names an icon, which runs no code."
+
+
 def test_one_model_asked_twice():
     f = _finding()
     then = utcnow() - HOUR
-    twice = suggest.for_finding(f, [_note(1, _answer("unlikely"),
-                                          earlier=_earlier(_answer("unlikely"), then))])
+    before = _earlier(_answer("unlikely", reason=OTHER_WORDS), then)
+    twice = suggest.for_finding(f, [_note(1, _answer("unlikely"), earlier=before)])
     assert twice and twice.who == "model-1 (asked twice)"
+    # The same answer again, word for word, is the one opinion again.
+    same = _earlier(_answer("unlikely"), then)
+    assert suggest.for_finding(f, [_note(1, _answer("unlikely"), earlier=same)]) is None
+    # A model asked at temperature 0 (on Ollama) gives the same material the same answer:
+    # asked twice, it has given one opinion, however it words it.
+    assert suggest.for_finding(f, [_note(1, _answer("unlikely"), earlier=before)],
+                               fixed={1}) is None  # fmt: skip
+    # So has the same model in two slots; another model makes it two.
+    again = _note(2, _answer("unlikely", reason=OTHER_WORDS))
+    again.model = "model-1"
+    assert suggest.for_finding(f, [_note(1, _answer("unlikely")), again], fixed={1, 2}) is None
+    got = suggest.for_finding(f, [_note(1, _answer("unlikely"), earlier=before),
+                                  _note(2, _answer("unlikely"))], fixed={1})  # fmt: skip
+    assert got and got.who == "model-1 and model-2"
     # It said real before: that stops it until it is asked again.
     assert suggest.for_finding(f, [_note(1, _answer("unlikely"), earlier=_earlier(
         _answer("likely"), then)), _note(2, _answer("unlikely"))]) is None  # fmt: skip
@@ -144,16 +161,21 @@ def test_asking_again_keeps_the_answer_before(settings):
         assert (note.earlier["result"], note.earlier["model"]) == (_answer("unlikely"), "model-1")
         # The second answer, when it comes, and the first agree.
         note.status, note.model, note.finished_at = "done", "model-1", utcnow()
-        note.result = _answer("unlikely")
+        note.result = _answer("unlikely", reason=OTHER_WORDS)
         session.commit()
         got = suggest.finding_suggestion(session, f)
         assert got and got.who == "model-1 (asked twice)"
+        # Not when the model is on Ollama, asked at temperature 0: it answered once.
+        ai.state_row(session, 1).provider = "ollama"
+        session.commit()
+        assert suggest.fixed_slots(session) == {1}
+        assert suggest.finding_suggestion(session, f) is None
         # Asked again after an answer that failed: the one before stays.
         ai.request(session, "finding", f.id, t.id, "admin")
         note.status, note.error = "error", "It timed out."
         session.commit()
         ai.request(session, "finding", f.id, t.id, "admin")
-        assert note.earlier["result"] == _answer("unlikely")
+        assert note.earlier["result"] == _answer("unlikely", reason=OTHER_WORDS)
 
 
 # --- a rule in some files -------------------------------------------------------------------
@@ -234,8 +256,9 @@ def test_one_model_in_the_last_two_reviews(settings):
     db.configure(settings.database_url)
     with db.SessionLocal() as session:
         t, scans = _site(session)
+        reworded = _noise(why="They link an icon, and an icon runs no code.")
         _reviewed(session, scans[0], 1, _review(_noise()))
-        _reviewed(session, scans[2], 1, _review(_noise()))
+        _reviewed(session, scans[2], 1, _review(reworded))
         # The scan between them was reviewed too, without naming it: the last two
         # reviewed are scans[1] and scans[2], and only one of them names it.
         _reviewed(session, scans[1], 1, _review())
@@ -243,10 +266,20 @@ def test_one_model_in_the_last_two_reviews(settings):
         session.query(AiNote).filter(AiNote.subject_id == scans[1].id).delete()
         [got] = suggest.rule_suggestions(session, t)
         assert got.who == "model-1 (in 2 reviews)"
+        # A model on Ollama, asked at temperature 0, has one opinion of the rule.
+        ai.state_row(session, 1).provider = "ollama"
+        session.flush()
+        assert suggest.rule_suggestions(session, t) == []
+        ai.state_row(session, 1).provider = "openai"
+        # The same item word for word in both reviews is one opinion too.
+        session.query(AiNote).delete()
+        _reviewed(session, scans[0], 1, _review(_noise()))
+        _reviewed(session, scans[2], 1, _review(_noise()))
+        assert suggest.rule_suggestions(session, t) == []
         # One review asked twice counts as two.
         session.query(AiNote).delete()
         _reviewed(session, scans[2], 1, _review(_noise()),
-                  earlier=_earlier(_review(_noise()), utcnow() - HOUR))
+                  earlier=_earlier(_review(reworded), utcnow() - HOUR))
         assert len(suggest.rule_suggestions(session, t)) == 1
 
 

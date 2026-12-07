@@ -1,6 +1,6 @@
-"""Who the ai service asks: Claude through Anthropic's API, a model on an Ollama server
-(on this machine or your network), or a model behind any OpenAI-compatible chat API
-(OpenAI, Gemini, OpenRouter, LM Studio, vLLM, llama.cpp's server).
+"""Who the ai service asks: Claude through Anthropic's API, a model on an Ollama server or
+llama.cpp's llama-server (on this machine or your network), or a model behind any
+OpenAI-compatible chat API (OpenAI, Gemini, OpenRouter, LM Studio, vLLM).
 
 Each gets the same system prompt and material, no tools, and must answer in the JSON
 schema it is given; the answer is checked against it before anything is stored."""
@@ -20,13 +20,19 @@ import anthropic
 
 from scentry.config import Settings
 
-PROVIDERS = {"anthropic": "Anthropic", "ollama": "Ollama", "openai": "OpenAI-compatible"}
+PROVIDERS = {"anthropic": "Anthropic", "ollama": "Ollama", "llamacpp": "llama.cpp",
+             "openai": "OpenAI-compatible"}  # fmt: skip
 DEFAULT_MODEL = {"anthropic": "claude-opus-5-5"}
 DEFAULT_URL = {"ollama": "http://host.docker.internal:11434",
+               "llamacpp": "http://host.docker.internal:8080",
                "openai": "https://api.openai.com/v1"}  # fmt: skip
 
+# Asked at temperature 0: the same material gets the same answer, so a model of these
+# asked again hasn't given a second opinion (suggest counts its answers once).
+FIXED = frozenset({"ollama"})
+
 MAX_TOKENS = 16000  # Claude: the answer and its thinking
-OUTPUT_ROOM = 8192  # Ollama: context kept free for the answer (and a model's thinking)
+OUTPUT_ROOM = 8192  # Ollama, llama.cpp: context kept for the answer (and its thinking)
 CHARS_PER_TOKEN = 3  # a cautious guess, for code and English: more tokens, not fewer
 
 # Server-side fallback: a request Claude's safety classifiers decline (security material
@@ -52,7 +58,7 @@ class Answer:
 
 
 class Provider(Protocol):
-    name: str  # anthropic | ollama | openai
+    name: str  # anthropic | ollama | llamacpp | openai
     model: str
 
     def ask(self, system: str, text: str, schema: dict) -> Answer: ...
@@ -129,7 +135,7 @@ def make(settings: Settings, n: int = 1, *, client=None,
             return None, f"no {s.key_var}"
         client = client or anthropic.Anthropic(api_key=s.key, timeout=float(settings.ai_timeout))
         return Claude(client, model, s.key_var), ""
-    if not model:
+    if not model and kind != "llamacpp":  # llama-server names the model it serves
         return None, f"{s.var('PROVIDER')}={kind} needs {s.var('MODEL')}"
     parts = urlsplit(url)
     if parts.scheme not in ("http", "https") or not parts.hostname:
@@ -137,6 +143,8 @@ def make(settings: Settings, n: int = 1, *, client=None,
     http = http or Http(settings.ai_timeout)
     if kind == "ollama":
         return Ollama(url, model, settings.ai_context, http), ""
+    if kind == "llamacpp":
+        return LlamaCpp(url, model, s.key, http, s.key_var, s.var("MODEL")), ""
     return OpenAICompatible(url, model, s.key, http, s.key_var), ""
 
 
@@ -234,7 +242,7 @@ def _api_message(e: anthropic.APIError) -> str:
     return _cut(f"{text} (HTTP {status})" if status else text)
 
 
-# --- plain HTTP, for Ollama and OpenAI-compatible servers -------------------------------
+# --- plain HTTP, for Ollama, llama.cpp and OpenAI-compatible servers -------------------
 
 
 @dataclass(slots=True)
@@ -336,7 +344,7 @@ class Ollama:
             # Refuse what doesn't fit instead of quietly dropping part of the material.
             "truncate": False,
             "shift": False,
-            "options": {"num_ctx": self.context, "temperature": 0},
+            "options": {"num_ctx": self.context, "temperature": 0},  # hence FIXED
         })  # fmt: skip
         data = reply.data if isinstance(reply.data, dict) else {}
         if reply.status == 404:
@@ -393,6 +401,9 @@ class OpenAICompatible:
                                 "json_schema": {"name": "answer", "strict": True,
                                                 "schema": schema}},
         }, headers=self.headers)  # fmt: skip
+        return self._answer(reply, schema)
+
+    def _answer(self, reply: Reply, schema: dict) -> Answer:
         data = reply.data if isinstance(reply.data, dict) else {}
         said = _error_text(reply.data)
         why = f"{said} (HTTP {reply.status})" if said else f"HTTP {reply.status}"
@@ -412,3 +423,103 @@ class OpenAICompatible:
         result = parse(message.get("content") or "", schema)
         return Answer(result, data.get("model") or self.model, usage.get("prompt_tokens") or 0,
                       usage.get("completion_tokens") or 0)  # fmt: skip
+
+
+# --- llama.cpp's server -----------------------------------------------------------------
+
+LLAMACPP_CONTEXT = 32768  # a request given less, and long scan reviews won't fit
+
+
+class LlamaCpp(OpenAICompatible):
+    """llama.cpp's llama-server: its OpenAI-compatible chat API, and its own endpoints for
+    what that API can't say. /health tells a model still loading from a wrong address;
+    /props gives the context a request gets (-c, shared among the server's slots), so that
+    material that doesn't fit is refused here, counted by the model's own tokenizer, never
+    cut; and /v1/models names the model, so none needs setting. Sampling (--temp, --top-k,
+    --min-p...) is left to the options llama-server is started with."""
+
+    name = "llamacpp"
+
+    def __init__(self, url: str, model: str, key: str, http: Callable[..., Reply],
+                 key_var: str = "SCENTRY_AI_API_KEY",
+                 model_var: str = "SCENTRY_AI_MODEL"):  # fmt: skip
+        self.root, self.model_var = url.removesuffix("/v1"), model_var
+        super().__init__(f"{self.root}/v1", model, key, http, key_var)
+
+    def check(self) -> str | None:
+        try:
+            health = self.http("GET", f"{self.root}/health", headers=self.headers, timeout=10)
+            if health.status == 503:
+                return None  # still loading its model: requests wait for it
+            if health.status in (401, 403):
+                return f"The server refused the API key ({self.key_var})"
+            if health.status != 200:
+                return f"{self.root} doesn't look like llama-server (HTTP {health.status})"
+            problem, context = self._name(), self._context()
+        except (Retry, AiError) as e:
+            return str(e)
+        if problem:
+            return problem
+        if context and context < LLAMACPP_CONTEXT:
+            return (f"llama-server gives a request {context} tokens of context, too few for a "
+                    f"long scan review: start it with a bigger -c (with several slots, -np, "
+                    f"each may get only a share)")  # fmt: skip
+        return None
+
+    def ask(self, system: str, text: str, schema: dict) -> Answer:
+        if not self.model and (problem := self._name()):
+            raise AiError(f"{problem}.")
+        if context := self._context():
+            need = (len(system) + len(text)) // CHARS_PER_TOKEN  # cautious: more, not fewer
+            if need + OUTPUT_ROOM > context:
+                need = self._count(f"{system}\n\n{text}") or need
+            if need + OUTPUT_ROOM > context:
+                raise AiError(f"Too much to send: {need} tokens, and llama-server gives a "
+                              f"request {context}, {OUTPUT_ROOM} of them kept for the answer "
+                              f"(its -c option sets that).")  # fmt: skip
+        return super().ask(system, text, schema)
+
+    def _answer(self, reply: Reply, schema: dict) -> Answer:
+        said = _error_text(reply.data)
+        if reply.status == 400 and "context" in said.lower():
+            raise AiError(f"llama-server: {said} (its -c option sets the context size).")
+        if reply.status == 503 and "loading" in said.lower():
+            raise Retry("llama-server is loading its model")
+        return super()._answer(reply, schema)
+
+    def _name(self) -> str | None:
+        """With no model named, take the one llama-server serves: its --alias, else its
+        file's name. What's wrong, if it serves several and none is named (its router mode),
+        or not the one named."""
+        reply = self.http("GET", f"{self.url}/models", headers=self.headers, timeout=10)
+        listed = reply.data.get("data") if isinstance(reply.data, dict) else None
+        if reply.status != 200 or not isinstance(listed, list):
+            return None  # loading, perhaps: the request will say
+        ids = [i for m in listed
+               if isinstance(m, dict) and isinstance(i := m.get("id"), str) and i]  # fmt: skip
+        if not self.model and len(ids) > 1:
+            return f"llama-server serves several models: name one with {self.model_var}"
+        if not self.model and ids:
+            self.model = ids[0].replace("\\", "/").rsplit("/", 1)[-1].removesuffix(".gguf")
+        elif len(ids) > 1 and self.model not in ids:
+            return f"llama-server doesn't serve a model {self.model}"
+        return None  # a server with one model answers whatever name it's asked by
+
+    def _context(self) -> int | None:
+        """The context a request gets (tokens), or None where the server doesn't say (as in
+        its router mode, where it depends on the model)."""
+        reply = self.http("GET", f"{self.root}/props", headers=self.headers, timeout=10)
+        if reply.status == 503:
+            raise Retry("llama-server is loading its model")
+        props = reply.data if reply.status == 200 and isinstance(reply.data, dict) else {}
+        defaults = props.get("default_generation_settings")
+        n = defaults.get("n_ctx") if isinstance(defaults, dict) else None
+        return n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else None
+
+    def _count(self, text: str) -> int | None:
+        """How many tokens the model's own tokenizer makes of the text."""
+        reply = self.http("POST", f"{self.root}/tokenize", {"content": text},
+                          headers=self.headers, timeout=60)  # fmt: skip
+        data = reply.data if reply.status == 200 and isinstance(reply.data, dict) else {}
+        tokens = data.get("tokens")
+        return len(tokens) if isinstance(tokens, list) else None

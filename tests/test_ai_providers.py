@@ -1,8 +1,9 @@
-"""Who answers AI explanations: Claude, Ollama, or an OpenAI-compatible server. Faked
-here; test_ollama_for_real asks a real Ollama when SCENTRY_TEST_OLLAMA names one."""
+"""Who answers AI explanations: Claude, Ollama, llama.cpp, or an OpenAI-compatible server.
+Faked here; test_ollama_for_real asks a real Ollama when SCENTRY_TEST_OLLAMA names one."""
 
 from __future__ import annotations
 
+import json
 import os
 import socket
 import threading
@@ -11,7 +12,15 @@ import pytest
 from fastapi.testclient import TestClient
 
 from scentry import ai, ai_providers, db
-from scentry.ai_providers import AiError, Http, Ollama, OpenAICompatible, Reply, Retry
+from scentry.ai_providers import (
+    AiError,
+    Http,
+    LlamaCpp,
+    Ollama,
+    OpenAICompatible,
+    Reply,
+    Retry,  # fmt: skip
+)
 from scentry.config import Settings
 from scentry.models import Finding, Scan, Target, utcnow
 
@@ -210,6 +219,128 @@ def test_openai_compatible():
                                               FakeHttp(listing)).check()  # fmt: skip
     # Not every server lists its models: that's no reason to complain.
     assert OpenAICompatible("http://lm/v1", "m", "", FakeHttp(Reply(404, None))).check() is None
+
+
+def llama_props(n_ctx=32768):
+    return Reply(200, {"default_generation_settings": {"n_ctx": n_ctx}, "total_slots": 1})
+
+
+LLAMA_UP = Reply(200, {"status": "ok"})
+LLAMA_LOADING = Reply(503, {"error": {"code": 503, "message": "Loading model",
+                                      "type": "unavailable_error"}})  # fmt: skip
+ONE_MODEL = Reply(200, {"object": "list", "data": [{"id": "/models/Qwen4-14B-Q4_K_M.gguf"}]})
+TWO_MODELS = Reply(200, {"data": [{"id": "qwen"}, {"id": "gemma"}]})
+
+
+def test_llamacpp_needs_no_model_name():
+    p, off = ai_providers.make(settings(ai_provider="llamacpp"))
+    assert off == "" and (p.name, p.model) == ("llamacpp", "")
+    assert (p.root, p.url) == ("http://host.docker.internal:8080",
+                               "http://host.docker.internal:8080/v1")  # fmt: skip
+    p, _ = ai_providers.make(settings(ai_2_provider="llamacpp", ai_2_model="qwen",
+                                      ai_2_base_url="http://gpu.lan:8080/v1/",
+                                      ai_2_api_key="k"), 2)  # fmt: skip
+    assert (p.root, p.url, p.model) == ("http://gpu.lan:8080", "http://gpu.lan:8080/v1", "qwen")
+    assert p.headers == {"Authorization": "Bearer k"} and p.model_var == "SCENTRY_AI_2_MODEL"
+    assert ai_providers.PROVIDERS["llamacpp"] == "llama.cpp"
+
+
+def test_llamacpp_setup_check():
+    def check(model, *replies):
+        p = LlamaCpp("http://l:8080", model, "", FakeHttp(*replies))
+        return p.check(), p.model
+
+    # No model named: the one it serves, by its alias or its file's name.
+    assert check("", LLAMA_UP, ONE_MODEL, llama_props()) == (None, "Qwen4-14B-Q4_K_M")
+    # A server with one model answers to any name.
+    assert check("local", LLAMA_UP, ONE_MODEL, llama_props()) == (None, "local")
+    # Still loading its model: no problem, requests wait for it.
+    assert check("", LLAMA_LOADING) == (None, "")
+    assert "Can't reach" in check("", Retry("Can't reach l:8080"))[0]
+    assert "doesn't look like llama-server (HTTP 404)" in check("", Reply(404, None))[0]
+    # Its router mode serves several: one must be named, and be one of them.
+    no_props = Reply(200, {"role": "router"})
+    problem, _ = check("", LLAMA_UP, TWO_MODELS, no_props)
+    assert problem == "llama-server serves several models: name one with SCENTRY_AI_MODEL"
+    assert check("llama", LLAMA_UP, TWO_MODELS, no_props)[0] == \
+        "llama-server doesn't serve a model llama"  # fmt: skip
+    assert check("gemma", LLAMA_UP, TWO_MODELS, no_props) == (None, "gemma")
+    # Too little context for a long scan review.
+    problem, _ = check("m", LLAMA_UP, ONE_MODEL, llama_props(8192))
+    assert "8192 tokens of context" in problem and "bigger -c" in problem
+
+
+def test_llamacpp_refuses_what_wont_fit_counting_with_its_tokenizer():
+    http = FakeHttp(llama_props(), openai_ok(json.dumps(ANSWER)))
+    answer = LlamaCpp("http://l:8080/v1", "local", "", http).ask("s", "t", ai.FINDING_SCHEMA)
+    assert answer.result == ANSWER
+    assert [c["url"] for c in http.calls] == ["http://l:8080/props",
+                                              "http://l:8080/v1/chat/completions"]  # fmt: skip
+    sent = http.calls[1]["body"]
+    assert sent["response_format"]["json_schema"]["schema"] == ai.FINDING_SCHEMA
+    assert set(sent) == {"model", "messages", "response_format"}  # sampling: the server's
+
+    big = "x" * 30000  # guessed at 10000 tokens: with room for the answer, over 16384
+    tokens = Reply(200, {"tokens": list(range(6000))})
+    http = FakeHttp(llama_props(16384), tokens, openai_ok(json.dumps(ANSWER)))
+    LlamaCpp("http://l", "local", "", http).ask("s", big, ai.FINDING_SCHEMA)
+    assert http.calls[1]["url"] == "http://l/tokenize"
+    assert http.calls[1]["body"] == {"content": f"s\n\n{big}"}
+    assert http.calls[2]["url"] == "http://l/v1/chat/completions"  # counted, it fits
+
+    http = FakeHttp(llama_props(16384), Reply(200, {"tokens": list(range(9000))}))
+    with pytest.raises(AiError, match=r"Too much to send: 9000 tokens.* 16384, 8192 of them"):
+        LlamaCpp("http://l", "local", "", http).ask("s", big, ai.FINDING_SCHEMA)
+    assert len(http.calls) == 2  # nothing sent
+    # A tokenizer that won't say: the cautious guess stands.
+    http = FakeHttp(llama_props(16384), Reply(404, None))
+    with pytest.raises(AiError, match="Too much to send: 10000 tokens"):
+        LlamaCpp("http://l", "local", "", http).ask("s", big, ai.FINDING_SCHEMA)
+    # Where it doesn't say its context (its router mode), it's sent: the server judges.
+    http = FakeHttp(Reply(200, {"role": "router"}), openai_ok(json.dumps(ANSWER)))
+    LlamaCpp("http://l", "qwen", "", http).ask("s", big, ai.FINDING_SCHEMA)
+    assert http.calls[1]["url"] == "http://l/v1/chat/completions"
+
+
+def test_llamacpp_errors():
+    def ask(*replies, model="local"):
+        return LlamaCpp("http://l", model, "", FakeHttp(*replies)).ask(
+            "s", "t", ai.FINDING_SCHEMA)  # fmt: skip
+
+    with pytest.raises(Retry, match="^llama-server is loading its model$"):
+        ask(LLAMA_LOADING)
+    with pytest.raises(Retry, match="^llama-server is loading its model$"):
+        ask(llama_props(), LLAMA_LOADING)
+    too_long = Reply(400, {"error": {"code": 400, "type": "exceed_context_size_error",
+                                     "message": "the request exceeds the available context "
+                                                "size, try increasing it"}})  # fmt: skip
+    with pytest.raises(AiError, match="exceeds the available context size.*-c option"):
+        ask(llama_props(), too_long)
+    with pytest.raises(AiError, match="refused the API key"):
+        ask(Reply(401, None), Reply(401, {"error": {"message": "Invalid API Key"}}))
+    with pytest.raises(AiError, match="cut off"):
+        ask(llama_props(), openai_ok("{", finish="length"))
+    with pytest.raises(AiError, match="serves several models"):
+        ask(TWO_MODELS, model="")
+
+
+def test_llamacpp_names_its_model_once_it_answers(tmp_path):
+    s = settings().model_copy(update={"database_url": f"sqlite:///{tmp_path / 'l.db'}"})
+    db.configure(s.database_url)
+    with db.SessionLocal() as session:
+        t = Target(name="app", profile="owned", source="https://git.example/me/app.git")
+        session.add(t)
+        session.flush()
+        f = Finding(target_id=t.id, fingerprint="x", scanner="semgrep", rule_id="r",
+                    title="Shell injection", severity="high")  # fmt: skip
+        session.add(f)
+        session.commit()
+        ai.request(session, "finding", f.id, t.id, "admin")
+        # It was still loading when the service started, so it had no name then.
+        p = LlamaCpp("http://l", "", "", FakeHttp(ONE_MODEL, llama_props(),
+                                                  openai_ok(json.dumps(ANSWER))))  # fmt: skip
+        assert ai.run_once(session, p, s) == "done"
+        assert ai.state_row(session).model == "Qwen4-14B-Q4_K_M"
 
 
 def test_http_unreachable_is_retried_and_silence_is_an_error():

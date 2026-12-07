@@ -78,8 +78,8 @@ Optional, each in a container of its own that holds only its own secret:
   Marketplace installs and offers. [Connecting Home Assistant](docs/home-assistant.md#connecting-home-assistant)
 - **Notifications**: set `SCENTRY_NOTIFY_URLS` to any [Apprise](https://github.com/caronc/apprise/wiki)
   URL (ntfy, Gotify, Discord, e-mail, Home Assistant…). [Notifications](docs/notifications.md)
-- **AI explanations**: Claude, a local model on Ollama, or any OpenAI-compatible API,
-  up to three at once, on request. [AI explanations](docs/ai.md)
+- **AI explanations**: Claude, a local model on Ollama or llama.cpp, or any
+  OpenAI-compatible API, up to three at once, on request. [AI explanations](docs/ai.md)
 
 ## Documentation
 

@@ -159,4 +159,4 @@ with comments.
 | Subnet clash with `172.30.255.0/28` | `SCENTRY_EGRESS_SUBNET` and `SCENTRY_EGRESS_IP` |
 | Scan what Home Assistant has installed | `SCENTRY_HASS_URL` and `SCENTRY_HASS_TOKEN`: [Home Assistant](home-assistant.md) |
 | Notifications | `SCENTRY_NOTIFY_URLS`: [Notifications](notifications.md) |
-| AI explanations (Claude, Ollama, OpenAI-compatible) | `SCENTRY_AI_PROVIDER` and its settings: [AI explanations](ai.md) |
+| AI explanations (Claude, Ollama, llama.cpp, OpenAI-compatible) | `SCENTRY_AI_PROVIDER` and its settings: [AI explanations](ai.md) |

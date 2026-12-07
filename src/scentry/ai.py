@@ -1,10 +1,10 @@
 """Optional AI explanations: a model explains a finding, or reviews a scan, when asked.
 
-Off until a model is set up (ai_providers: Claude, Ollama, or an OpenAI-compatible
-server), and then only on request: the portal records what someone asked for (an AiNote),
-and the ai service, the only one given a key or the model's address, sends the model what
-the scanners recorded about it and stores the answer. That is titles, messages and the
-short excerpts of code kept as evidence; never a checkout, never a token.
+Off until a model is set up (ai_providers: Claude, Ollama, llama.cpp, or an
+OpenAI-compatible server), and then only on request: the portal records what someone asked
+for (an AiNote), and the ai service, the only one given a key or the model's address, sends
+the model what the scanners recorded about it and stores the answer. That is titles,
+messages and the short excerpts of code kept as evidence; never a checkout, never a token.
 
 The material comes from the scanned code, which may be written to mislead a reviewer. So
 the model gets no tools (an answer is text, nothing else happens), the material is fenced
@@ -700,6 +700,7 @@ def run_once(session: Session, provider: Provider, settings: Settings,
     note.model, note.input_tokens, note.output_tokens = (
         answer.model, answer.input_tokens, answer.output_tokens)  # fmt: skip
     state.error = state.error_at = None
+    state.model = provider.model or state.model  # llama.cpp's, named once it's up
     session.commit()
     log.info("%s explained %s %s (%s in, %s out)", answer.model, note.kind, note.subject_id,
              answer.input_tokens, answer.output_tokens)  # fmt: skip

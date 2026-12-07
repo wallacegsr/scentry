@@ -101,16 +101,19 @@ class Settings(BaseSettings):
 
     # --- AI explanations (the ai service) --------------------------------------------
     # Who answers: anthropic (Claude: needs anthropic_api_key), ollama (a model on an
-    # Ollama server), or openai (any OpenAI-compatible chat API: OpenAI, Gemini,
-    # OpenRouter, LM Studio, vLLM, llama.cpp). Not set up: off, and the portal offers no
-    # explanations. Only the ai service is given these. Nothing is sent until someone
-    # asks for an explanation.
-    ai_provider: Literal["anthropic", "ollama", "openai"] = "anthropic"
+    # Ollama server), llamacpp (llama.cpp's llama-server), or openai (any
+    # OpenAI-compatible chat API: OpenAI, Gemini, OpenRouter, LM Studio, vLLM). Not set
+    # up: off, and the portal offers no explanations. Only the ai service is given these.
+    # Nothing is sent until someone asks for an explanation.
+    ai_provider: Literal["anthropic", "ollama", "llamacpp", "openai"] = "anthropic"
     anthropic_api_key: str = ""
-    ai_model: str = ""  # anthropic: claude-opus-5-5 unless set; the others need one
-    # ollama: http://host.docker.internal:11434 unless set; openai: https://api.openai.com/v1
+    # anthropic: claude-opus-5-5 unless set; llamacpp: the one llama-server serves unless
+    # set; the others need one
+    ai_model: str = ""
+    # ollama: http://host.docker.internal:11434 unless set; llamacpp:
+    # http://host.docker.internal:8080; openai: https://api.openai.com/v1
     ai_base_url: str = ""
-    ai_api_key: str = ""  # openai: the server's key, if it wants one
+    ai_api_key: str = ""  # openai, llamacpp: the server's key, if it wants one
     ai_context: int = 32768  # ollama: the context size (tokens) to load the model with
     ai_timeout: int = 600  # seconds to wait for one answer
     # Answers per day (UTC), 0 for no limit; further requests wait for the next day. Tries
@@ -120,12 +123,12 @@ class Settings(BaseSettings):
     # portal then asks which one to explain with, and shows each one's answer. Unused while
     # its provider is empty. Each has its own daily limit; the context and timeout above
     # are shared. A Claude slot without a key of its own uses SCENTRY_ANTHROPIC_API_KEY.
-    ai_2_provider: Literal["", "anthropic", "ollama", "openai"] = ""
+    ai_2_provider: Literal["", "anthropic", "ollama", "llamacpp", "openai"] = ""
     ai_2_model: str = ""
     ai_2_base_url: str = ""
     ai_2_api_key: str = ""
     ai_2_daily_limit: int = 50
-    ai_3_provider: Literal["", "anthropic", "ollama", "openai"] = ""
+    ai_3_provider: Literal["", "anthropic", "ollama", "llamacpp", "openai"] = ""
     ai_3_model: str = ""
     ai_3_base_url: str = ""
     ai_3_api_key: str = ""

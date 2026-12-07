@@ -10,7 +10,9 @@ into calling a real problem harmless. So a suggestion stands only when:
   that quotes nothing, or something that isn't there, doesn't count;
 - two answers agree: two models', or one model's asked twice; for a rule, two reviews
   (of the last two scans reviewed, or two models' of one) naming it in the same files,
-  or one's files among the other's;
+  or one's files among the other's. A model asked at temperature 0 (on Ollama) gives
+  the same material the same answer, so its answers count once; and any model's answer
+  that is word for word one it gave before is that one again;
 - no answer calls the finding, or any finding the rule would take in, a real problem;
 - it takes in no critical finding, and no known vulnerability in a dependency (a
   lockfile names the package, not whether its vulnerable code is used);
@@ -21,13 +23,14 @@ from __future__ import annotations
 
 import dataclasses
 import datetime
-from collections.abc import Iterable
+import json
+from collections.abc import Collection, Iterable
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from scentry import ai, findings
-from scentry.models import AiDismissal, AiNote, Finding, Target, utcnow
+from scentry import ai, ai_providers, findings
+from scentry.models import AiDismissal, AiNote, AiState, Finding, Target, utcnow
 
 QUOTE_MIN = 12  # characters a quote needs, unless it is all of a shorter excerpt
 REVIEWED_SCANS = 2  # a rule's suggestion comes from the reviews of the last scans reviewed
@@ -47,15 +50,18 @@ class Said:
     model: str
     at: datetime.datetime
     result: dict
+    fixed: bool = False  # its model gives the same material the same answer
 
 
-def said(notes: Iterable[AiNote]) -> list[Said]:
-    """Every answer the notes hold, the ones before the latest included."""
+def said(notes: Iterable[AiNote], fixed: Collection[int] = ()) -> list[Said]:
+    """Every answer the notes hold, the ones before the latest included. `fixed`: the
+    slots whose model gives the same material the same answer (fixed_slots())."""
     out = []
     for n in notes:
+        same = n.slot in fixed
         if n.status == "done" and isinstance(n.result, dict):
             out.append(Said((n.id, 0), n.subject_id, n.model or "a model",
-                            n.finished_at or n.requested_at, n.result))  # fmt: skip
+                            n.finished_at or n.requested_at, n.result, same))  # fmt: skip
         e = n.earlier
         if isinstance(e, dict) and isinstance(e.get("result"), dict):
             try:
@@ -63,8 +69,23 @@ def said(notes: Iterable[AiNote]) -> list[Said]:
             except ValueError:
                 continue
             out.append(Said((n.id, 1), n.subject_id, str(e.get("model") or "a model"), at,
-                            e["result"]))  # fmt: skip
+                            e["result"], same))  # fmt: skip
     return out
+
+
+def fixed_slots(session: Session) -> set[int]:
+    """The models, by slot, asked so that the same material gets the same answer."""
+    return {s.id for s in session.scalars(select(AiState))
+            if s.provider in ai_providers.FIXED}  # fmt: skip
+
+
+def _voice(s: Said, what: dict) -> tuple:
+    """Whose opinion an answer is, as agreement counts them: a model that gives the same
+    material the same answer has one, however often it's asked; any other gives a second
+    unless it says the same again word for word."""
+    if s.fixed:
+        return ("fixed", s.model)
+    return (s.model, json.dumps(what, sort_keys=True))
 
 
 def _squeeze(text: str) -> str:
@@ -135,18 +156,21 @@ class FindingSuggestion:
         return f"Suggested by {self.who}: probably harmless here. {why}"[:NOTE_CHARS]
 
 
-def for_finding(f: Finding, notes: list[AiNote], dismissed: datetime.datetime | None = None
-                ) -> FindingSuggestion | None:  # fmt: skip
+def for_finding(f: Finding, notes: list[AiNote], dismissed: datetime.datetime | None = None,
+                fixed: Collection[int] = ()) -> FindingSuggestion | None:  # fmt: skip
     """The suggestion the models' answers about a finding make, if they make one; only
-    answers given after it was turned down (`dismissed`) back it."""
+    answers given after it was turned down (`dismissed`) back it, each opinion once."""
     if not eligible(f):
         return None
-    answers = said(notes)
+    answers = said(notes, fixed)
     if any(s.result.get("real") == "likely" for s in answers):
         return None  # one answer calling it real is enough, the one before the latest too
-    backing = [s for s in answers if s.result.get("real") == "unlikely"
-               and quoted(s.result.get("quote"), f)
-               and (dismissed is None or s.at > dismissed)]  # fmt: skip
+    apart: dict[tuple, Said] = {}
+    for s in answers:
+        if (s.result.get("real") == "unlikely" and quoted(s.result.get("quote"), f)
+                and (dismissed is None or s.at > dismissed)):  # fmt: skip
+            apart.setdefault(_voice(s, s.result), s)
+    backing = list(apart.values())
     return FindingSuggestion(f, backing) if len(backing) >= 2 else None
 
 
@@ -155,7 +179,8 @@ def finding_suggestion(session: Session, f: Finding) -> FindingSuggestion | None
         return None
     dismissed = session.scalar(select(AiDismissal.dismissed_at).where(
         AiDismissal.target_id == f.target_id, AiDismissal.finding_id == f.id))  # fmt: skip
-    return for_finding(f, ai.answers(session, "finding", f.id), dismissed)
+    return for_finding(f, ai.answers(session, "finding", f.id), dismissed,
+                       fixed_slots(session))  # fmt: skip
 
 
 # --- a rule in some files -----------------------------------------------------------------
@@ -293,11 +318,12 @@ def _reviews(session: Session, target: Target) -> list[Said]:
     """The answers about the target's last REVIEWED_SCANS scans that have one."""
     out: list[Said] = []
     scans: list[int] = []
+    fixed = fixed_slots(session)
     for n in session.scalars(select(AiNote).where(AiNote.kind == "scan",
                                                   AiNote.target_id == target.id)
                              .order_by(AiNote.subject_id.desc(), AiNote.slot)
                              .limit(REVIEW_NOTES)):  # fmt: skip
-        answers = said([n])
+        answers = said([n], fixed)
         if not answers:
             continue
         if n.subject_id not in scans:
@@ -328,10 +354,12 @@ def rule_suggestions(session: Session, target: Target) -> list[RuleSuggestion]:
         best: tuple[Claim, list[Claim]] | None = None
         for c in cs:
             ids = {f.id for f in c.matched}
-            backing: dict[tuple[int, int], Claim] = {}
-            for d in cs:  # each answer once
-                if ids <= {f.id for f in d.matched}:
-                    backing.setdefault(d.said.key, d)
+            backing: dict[tuple, Claim] = {}
+            answers: set[tuple[int, int]] = set()
+            for d in cs:  # each answer once, and each opinion
+                if ids <= {f.id for f in d.matched} and d.said.key not in answers:
+                    answers.add(d.said.key)
+                    backing.setdefault(_voice(d.said, d.item), d)
             if len(backing) < 2:
                 continue
             # The most findings both take in; of files that take in the same ones now, the

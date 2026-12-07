@@ -47,7 +47,8 @@ has every setting.
 |---|---|---|
 | `anthropic` (default) | `SCENTRY_ANTHROPIC_API_KEY` from the [Anthropic Console](https://console.anthropic.com) | Claude Opus 5.5 unless `SCENTRY_AI_MODEL` says otherwise. Billed per use. When Claude's safety checks decline a request (security findings can read like attack work), Anthropic's fallback model answers it instead. |
 | `ollama` | `SCENTRY_AI_MODEL`, and `SCENTRY_AI_BASE_URL` unless Ollama runs on the Docker host (`http://host.docker.internal:11434`) | Nothing leaves your network. Ollama must listen beyond 127.0.0.1 (`OLLAMA_HOST=0.0.0.0`) and have the model pulled. Its own API is used, so the model is loaded with `SCENTRY_AI_CONTEXT` tokens of context (32768), and material that doesn't fit is refused, never quietly cut. |
-| `openai` | `SCENTRY_AI_MODEL`, `SCENTRY_AI_BASE_URL` (OpenAI's unless set), `SCENTRY_AI_API_KEY` if the server wants one | Any OpenAI-compatible chat API that supports JSON-schema response formats: OpenAI, Gemini, OpenRouter, LM Studio, vLLM, llama.cpp's server. |
+| `llamacpp` | `SCENTRY_AI_BASE_URL` unless llama-server runs on the Docker host (`http://host.docker.internal:8080`), `SCENTRY_AI_API_KEY` if it was started with `--api-key` | Nothing leaves your network. llama.cpp's llama-server must listen beyond 127.0.0.1 (`--host 0.0.0.0`). Besides its OpenAI-compatible API, its own endpoints are used for what that API can't say: the model's name (its `--alias`, else its file's name, unless `SCENTRY_AI_MODEL` gives one), whether it's still loading, and how much context a request gets, so material that doesn't fit is refused, counted by the model's own tokenizer, never cut. [llama.cpp](#llamacpp) |
+| `openai` | `SCENTRY_AI_MODEL`, `SCENTRY_AI_BASE_URL` (OpenAI's unless set), `SCENTRY_AI_API_KEY` if the server wants one | Any OpenAI-compatible chat API that supports JSON-schema response formats: OpenAI, Gemini, OpenRouter, LM Studio, vLLM. |
 
 For Gemini, say:
 
@@ -60,8 +61,33 @@ SCENTRY_AI_API_KEY=<your key>
 
 The key, or the model server's address, is given only to the **ai** container, which
 never touches scanned code. When the service starts it checks what it can without
-spending anything (for Ollama: that it answers and has the model) and shows a problem on
-the System tab.
+spending anything (for Ollama: that it answers and has the model; for llama.cpp: that it
+answers, and gives a request enough context) and shows a problem on the System tab.
+
+### llama.cpp
+
+For llama-server on the Docker host, start it so the ai container can reach it, with
+room for a long scan review:
+
+```sh
+llama-server -m /models/your-model.gguf --alias your-model --host 0.0.0.0 -c 65536
+```
+
+and set only `SCENTRY_AI_PROVIDER=llamacpp`. Then:
+
+- **Context** is llama-server's `-c`, shared among its slots (`-np`). The System tab
+  says when a request gets less than 32768 tokens; 65536 fits the longest review.
+  `SCENTRY_AI_CONTEXT` is Ollama's alone.
+- **Sampling** is llama-server's own options: set what the model's card recommends
+  (`--temp`, `--top-k`, `--min-p`, `--repeat-penalty`) there. Scentry sends none, so
+  they apply to its requests.
+- **A thinking model**: leave `--reasoning-format` as it is. Set to `none`, the
+  model's thinking comes mixed into its answer, which then isn't the JSON asked for.
+- **Several models** (its router mode, `--models-dir`): name one with
+  `SCENTRY_AI_MODEL`. The server doesn't say a model's context there, so it isn't
+  checked before sending.
+- **Loading**: while llama-server loads its model, requests wait and are sent again
+  every minute, as for a model that's busy.
 
 ## More than one model
 
@@ -112,7 +138,10 @@ only when all of these hold:
   model again keeps its answer from before, so its two answers can agree. For a rule:
   two reviews naming it in the same files, from two models or from one model's reviews
   of the last two scans reviewed. If one review names fewer files than the other, the
-  suggestion is the files both cover.
+  suggestion is the files both cover. A model on Ollama is asked at temperature 0, so it
+  gives the same material the same answer: its answers count as one opinion, and
+  agreement needs another model. Any model's answer that is word for word one it gave
+  before counts once too.
 - **Nothing says it's real.** One answer calling the finding real stops it, the answer
   before a model's latest included. For a rule, so does one calling any finding it would
   cover real.
@@ -150,7 +179,8 @@ minute, and those tries don't use up the day. While it waits, the request says w
 how many tries it has had; after 30 of them, about half an hour, it is given up.
 
 A finding's explanation is usually a couple of thousand tokens; a scan's review with many
-findings, more (on Ollama, a long review may need a bigger `SCENTRY_AI_CONTEXT`). A local
+findings, more (on Ollama, a long review may need a bigger `SCENTRY_AI_CONTEXT`; on
+llama.cpp, a bigger `-c`). A local
 model on a CPU can take minutes: `SCENTRY_AI_TIMEOUT` (600 s) is how long one answer
 may take.
 

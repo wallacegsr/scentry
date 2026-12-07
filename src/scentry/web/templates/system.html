@@ -89,12 +89,12 @@
     <div class="card-body">
       {% if not ai_models %}
         <p class="muted small">Off · set up a model on the ai service: Claude (SCENTRY_ANTHROPIC_API_KEY), or a
-          model on Ollama or an OpenAI-compatible server (SCENTRY_AI_PROVIDER). Scentry's docs/ai.md says how.</p>
+          model on Ollama, llama.cpp's llama-server or an OpenAI-compatible server (SCENTRY_AI_PROVIDER). Scentry's docs/ai.md says how.</p>
       {% else %}
         {% if state.ai_gone and state.ai_gone|length == ai_models|length %}<p><span class="pill bad">ai service not running</span></p>{% endif %}
         <ul class="models">
           {% for m in ai_models %}
-          <li><span class="small"><strong>{{ m.model }}</strong> · {{ providers.get(m.provider, "Anthropic") }}
+          <li><span class="small"><strong>{{ m.model or "its model" }}</strong> · {{ providers.get(m.provider, "Anthropic") }}
             {%- if m.daily_limit %} · {{ m.used if m.day == now.date().isoformat() else 0 }} of {{ m.daily_limit }} today{% endif %}</span>
             {%- if m.id in state.ai_gone and state.ai_gone|length < ai_models|length %} <span class="pill bad">not answering</span>{% endif %}
             {%- if m.id in state.ai_limit %} <span class="pill warn">today's limit used up</span>{% endif %}

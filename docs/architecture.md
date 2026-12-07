@@ -45,9 +45,9 @@
 - **notify** (optional) sends the digests. It is the only container with the
   notification URLs, and it never touches scanned code.
 - **ai** (optional) answers requests for explanations through the model you set up:
-  Claude, Ollama, or an OpenAI-compatible server. It is the only container with that
-  key or address, and it never touches scanned code: it sends what the scanners
-  recorded, from the database.
+  Claude, Ollama, llama.cpp, or an OpenAI-compatible server. It is the only container
+  with that key or address, and it never touches scanned code: it sends what the
+  scanners recorded, from the database.
 - **db** is Postgres. SQLite works too (`SCENTRY_DATABASE_URL`), for development.
 
 ## What goes into the images

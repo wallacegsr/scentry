@@ -127,9 +127,9 @@ services:
     networks: [backend, notify]
 
   # Optional AI explanations: a model explains a finding or reviews a scan when someone
-  # asks in the portal: Claude, a model on Ollama, or an OpenAI-compatible server. Off
-  # until one is set up (it then just idles). The only container with that key or
-  # address; it reads results and never touches scanned code.
+  # asks in the portal: Claude, a model on Ollama or llama.cpp, or an OpenAI-compatible
+  # server. Off until one is set up (it then just idles). The only container with that
+  # key or address; it reads results and never touches scanned code.
   ai:
     <<: *hardening
     image: ${SCENTRY_IMAGES:-ghcr.io/wallacegsr/scentry}-web:${SCENTRY_VERSION:-latest}
@@ -158,7 +158,7 @@ services:
       SCENTRY_AI_3_DAILY_LIMIT: ${SCENTRY_AI_3_DAILY_LIMIT:-50}
       # Review each new scan unasked: off, all, or a model's number (a target can differ).
       SCENTRY_AI_AUTO_REVIEW: ${SCENTRY_AI_AUTO_REVIEW:-off}
-    # For Ollama (or another model server) on this host.
+    # For Ollama, llama.cpp (or another model server) on this host.
     extra_hosts: ["host.docker.internal:host-gateway"]
     tmpfs: ["/tmp"]
     healthcheck: { disable: true }
