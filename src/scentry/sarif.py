@@ -16,6 +16,7 @@ _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f\u061c\u200b-\u200f\u202a-\u202e\
 _LEVELS = {"error": "high", "warning": "medium", "note": "low", "none": "info"}
 _MAX_LINE_FILE = 2_000_000
 WHOLE_LINES = 6  # the most lines of a result kept, where the scanner gives fewer
+AFTER_LINES = 2  # the most lines kept after a result, where a scanner keeps any
 
 
 def clean(text: Any, limit: int) -> str:
@@ -175,10 +176,12 @@ def rule_details(rule: dict, title: str, message: str) -> dict | None:
 
 def parse(
     doc: dict, scanner: str, tree: Path | None = None, *, floor: str | None = None,
-    whole_lines: bool = False,
+    whole_lines: bool = False, after: int = 0,
 ) -> list[RawFinding]:
     """`whole_lines`: keep every line a result spans (up to WHOLE_LINES), read from the
-    file, where its snippet has fewer (SarifScanner.whole_lines)."""
+    file, where its snippet has fewer (SarifScanner.whole_lines). `after`: also keep up
+    to that many lines after it (SarifScanner.after_lines), so the AI sees what closes
+    a match: the line after an XML element's opening tag, say."""
     from scentry.scanners.base import RawFinding
 
     out: list[RawFinding] = []
@@ -220,6 +223,14 @@ def parse(
                 if len(whole.strip().splitlines()) > len(kept.splitlines()):
                     identity = " ".join(unmarked(kept).split())  # as it was made before
                     kept = evidence(whole)
+            # Not after a secret rule's match (semgrep has some): the next line can hold
+            # more of the key.
+            if after and line and kept and "secret" not in rule_id.lower():
+                end = line + len(kept.splitlines()) - 1
+                more = _line_from(tree, file, end + 1, end + min(after, AFTER_LINES))
+                if more.strip():
+                    identity = identity or " ".join(unmarked(kept).split())
+                    kept = evidence(kept + "\n" + more.rstrip())
 
             out.append(
                 RawFinding(

@@ -89,6 +89,9 @@ class SarifScanner(Scanner):
     # Keep every line a result spans (a few at most), read from the file, where its
     # snippet has fewer. Never for secrets: a key can span lines.
     whole_lines = False
+    # Lines kept after a result (up to sarif.AFTER_LINES), read from the file, for context.
+    # Never for secrets: the next line can hold more of one.
+    after_lines = 0
 
     def command(self, ctx: ScanContext, out: Path) -> list[str]:
         raise NotImplementedError
@@ -111,7 +114,7 @@ class SarifScanner(Scanner):
             return ScannerRun(self.name, "error", f"no report (exit {res.returncode}): {tail}")
         self.prepare(doc, ctx)
         findings = sarif.parse(doc, self.name, ctx.tree, floor=self.severity_floor,
-                               whole_lines=self.whole_lines)  # fmt: skip
+                               whole_lines=self.whole_lines, after=self.after_lines)  # fmt: skip
         return ScannerRun(self.name, "ok", findings=findings)
 
 

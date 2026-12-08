@@ -377,6 +377,42 @@ def test_bandit_keeps_the_whole_call_as_its_finding_did(tmp_path):
                .splitlines()) == 4  # fmt: skip
 
 
+def test_semgrep_keeps_the_lines_after_its_match(tmp_path):
+    """Semgrep's excerpt can stop short of what decides a finding: an exported Android
+    activity's ends at MAIN, a line before LAUNCHER. The finding keeps two lines more,
+    and its identity; never after a secret rule's match."""
+    from scentry.scanners.tools import Semgrep
+
+    tree = tmp_path / "t"
+    tree.mkdir()
+    (tree / "AndroidManifest.xml").write_text(
+        "<activity\n    android:exported=\"true\">\n    <intent-filter>\n"
+        "        <action android:name=\"android.intent.action.MAIN\" />\n"
+        "        <category android:name=\"android.intent.category.LAUNCHER\" />\n"
+        "    </intent-filter>\n</activity>\n", encoding="utf-8")
+
+    def doc(rule, start=1, end=4):
+        text = "".join((tree / "AndroidManifest.xml").read_text().splitlines(True)[start - 1:end])
+        return {"runs": [{"tool": {"driver": {"rules": [{"id": rule}]}}, "results": [{
+            "ruleId": rule, "message": {"text": "exported"},
+            "locations": [{"physicalLocation": {
+                "artifactLocation": {"uri": "AndroidManifest.xml"},
+                "region": {"startLine": start, "endLine": end, "snippet": {"text": text}}}}],
+        }]}]}  # fmt: skip
+
+    rule = "java.android.security.exported_activity.exported_activity"
+    [before] = sarif.parse(doc(rule), "semgrep", tree)
+    [more] = sarif.parse(doc(rule), "semgrep", tree, after=Semgrep.after_lines)
+    assert before.evidence.endswith("MAIN\" />")
+    assert more.evidence.endswith("LAUNCHER\" />\n    </intent-filter>")
+    assert findings.fingerprint(more) == findings.fingerprint(before)
+    # At the end of the file, or for a secret: as before.
+    [last] = sarif.parse(doc(rule, 7, 7), "semgrep", tree, after=2)
+    assert last.evidence == "</activity>" and last.fingerprint_text is None
+    [key] = sarif.parse(doc("generic.secrets.security.detected-key"), "semgrep", tree, after=2)
+    assert key.evidence == before.evidence
+
+
 def test_bandit_skips_rules_that_say_nothing_about_security():
     from scentry.scanners.tools import Bandit, Gitleaks
 

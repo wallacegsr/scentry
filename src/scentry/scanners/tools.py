@@ -20,6 +20,10 @@ class Semgrep(SarifScanner):
     """SAST across most languages."""
 
     name = executable = "semgrep"
+    # Its match can stop short of what decides it: an Android activity's excerpt ends
+    # at its MAIN action, a line before the LAUNCHER category that makes it the app's
+    # entry point, which must be exported.
+    after_lines = 2
 
     def command(self, ctx: ScanContext, out: Path) -> list[str]:
         cmd = [
