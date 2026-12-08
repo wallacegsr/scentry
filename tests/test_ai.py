@@ -176,12 +176,15 @@ def test_errors(session, settings):
         ai.request(session, "finding", f.id, f.target_id, "admin")
         return ai.run_once(session, provider(FakeClaude(*answers)), settings)
 
-    # Unreachable: the request waits and is sent again later.
+    # Unreachable: the request waits and is sent again later, not counted.
     assert ask(anthropic.APIConnectionError(request=request)) == "retry"
     note = ai.note_for(session, "finding", f.id)
-    assert note.status == "queued" and "APIConnectionError" in ai.state_row(session).error
-    assert ai.run_once(session, provider(FakeClaude(FINDING_ANSWER)), settings) == "done"
-    assert ai.state_row(session).error is None
+    state = ai.state_row(session)
+    assert note.status == "queued" and "APIConnectionError" in state.error
+    assert not state.used
+    assert ai.run_once(session, provider(FakeClaude(FINDING_ANSWER)), settings,
+                       state.wait_until) == "done"  # fmt: skip
+    assert state.error is None and state.used == 1
 
     assert ask(("refusal", {})) == "error"
     assert note.status == "error" and note.error == "Claude declined to answer (cyber)."
@@ -381,9 +384,12 @@ def test_the_service_sets_up_each_model(session, settings):
     assert off.error == "Model 2 is off: SCENTRY_AI_2_PROVIDER=openai needs SCENTRY_AI_2_MODEL"
     assert "sk-test" not in str([vars(s) for s in session.query(AiState)])
 
+    session.get(AiState, 1).wait_until = utcnow() + datetime.timedelta(hours=5)
+    session.commit()
     ai.start(settings)  # taken away again
     session.expire_all()
     assert [m.id for m in ai.models(session)] == [1] and session.get(AiState, 2).error is None
+    assert session.get(AiState, 1).wait_until is None  # a fresh start asks at once
 
 
 def test_the_portal_with_several_models(settings):
@@ -460,34 +466,49 @@ def test_the_portal_with_several_models(settings):
     assert r.headers["location"] == f"/targets/{tid}?ai=2#review"
 
 
-def test_a_model_that_is_down_is_tried_again_then_given_up(session, settings, monkeypatch):
-    """An overloaded or unreachable model is asked again a minute later: the request says
-    why it is waiting, and is given up after MAX_TRIES. Only answers count against the
-    daily limit, so an outage can't use up the day."""
+def test_a_model_that_is_down_is_tried_again_later_then_given_up(session, settings,
+                                                                  monkeypatch):  # fmt: skip
+    """A model that turns a request down (overloaded, say) is asked again later, each wait
+    longer than the last: the request says why it waits, and is given up after MAX_TRIES.
+    Its API may count each refusal against a quota, so the daily limit counts it too; a
+    try that can't reach the API doesn't count."""
     monkeypatch.setattr(ai, "MAX_TRIES", 3)
     state = ai.state_row(session)
-    state.daily_limit = 1
+    state.daily_limit = 5
     f = owned_finding(session)
     note = ai.request(session, "finding", f.id, f.target_id, "admin")
     request = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
     down = anthropic.InternalServerError(
         "overloaded", response=httpx2.Response(503, request=request),
         body={"error": {"message": "Overloaded"}})  # fmt: skip
-    for tries in (1, 2):
-        assert ai.run_once(session, provider(FakeClaude(down)), settings) == "retry"
+    later = None
+    for tries, minutes in ((1, 1), (2, 2)):
+        before = utcnow()
+        assert ai.run_once(session, provider(FakeClaude(down)), settings, later) == "retry"
         assert (note.status, note.tries, note.error) == ("queued", tries, "Overloaded (HTTP 503)")
-    assert ai.run_once(session, provider(FakeClaude(down)), settings) == "error"
+        waited = state.wait_until - before
+        assert datetime.timedelta(minutes=minutes) <= waited < datetime.timedelta(
+            minutes=minutes, seconds=30)  # fmt: skip
+        assert ai.run_once(session, provider(FakeClaude()), settings) == "wait"  # not yet
+        later = state.wait_until
+    assert ai.run_once(session, provider(FakeClaude(down)), settings, later) == "error"
     assert note.status == "error" and note.tries == 3
     assert note.error == "Overloaded (HTTP 503). Gave up after 3 tries; ask again later."
-    assert not state.used  # three tries, none answered
+    assert state.used == 3  # each refusal
 
     # Asked again, it starts counting afresh, and an answer clears the last failure.
     ai.request(session, "finding", f.id, f.target_id, "admin")
     assert (note.tries, note.error) == (0, None)
-    assert ai.run_once(session, provider(FakeClaude(down)), settings) == "retry"
-    assert ai.run_once(session, provider(FakeClaude(FINDING_ANSWER)), settings) == "done"
+    unreachable = anthropic.APIConnectionError(request=request)
+    assert ai.run_once(session, provider(FakeClaude(unreachable)), settings,
+                       state.wait_until) == "retry"  # fmt: skip
+    assert state.used == 3  # it never got there
+    assert ai.run_once(session, provider(FakeClaude(FINDING_ANSWER)), settings,
+                       state.wait_until) == "done"  # fmt: skip
     assert (note.status, note.error, note.tries) == ("done", None, 1)  # one unanswered
-    assert state.used == 1 and ai.limit_reached(state, utcnow())
+    assert state.used == 4 and state.wait_until is None
+    assert [ai.backoff(n).seconds // 60 for n in range(1, 10)] == [1, 2, 4, 8, 16, 32, 60,
+                                                                   60, 60]  # fmt: skip
 
 
 def test_the_page_says_why_a_request_waits(settings):
@@ -510,6 +531,21 @@ def test_the_page_says_why_a_request_waits(settings):
             "(HTTP 503). Tried 4 times; the next try is in about a minute.") in page
     assert '<span class="v unclear">retrying…</span>' in page
     assert '<span class="v">answering…</span>' in page  # the first model's, not retried
+
+    # Each model waiting until a set time: the requests and the System tab say when.
+    at = (utcnow() + datetime.timedelta(hours=3)).replace(second=0, microsecond=0)
+    with db.SessionLocal() as session:
+        for n in (1, 2):
+            ai.state_row(session, n).wait_until = at
+        session.commit()
+    shown = f"{at:%Y-%m-%d %H:%M} UTC"
+    page = client.get(f"/findings/{fid}?ai=2", auth=auth).text
+    assert (f"Waiting to try again at {shown}: The model is overloaded. Please try again "
+            "later. (HTTP 503). Tried 4 times.") in page
+    page = client.get(f"/findings/{fid}?ai=1", auth=auth).text
+    assert ("Waiting: this model turned down the last request it was sent, and is asked "
+            f"again at {shown}.") in page
+    assert client.get("/system", auth=auth).text.count(f"asked again at {shown}") == 2
 
 
 def _set_up(session, *slots):

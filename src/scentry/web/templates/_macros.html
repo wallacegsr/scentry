@@ -164,7 +164,7 @@
 {# One model's note: its answer, or where its request stands. `check`: what the answer
    comes to against the findings now (app.Answers.checks): for a finding, whether its
    quote is in the code (none: it quotes nothing); for a scan, a line per noise item. #}
-{% macro ai_note(note, name, limited=false, set_up=true, check=none, can_suggest=false) -%}
+{% macro ai_note(note, name, limited=false, set_up=true, check=none, can_suggest=false, wait=none) -%}
 {% if note and note.status == "done" and note.result %}{% set r = note.result %}
 <div class="ai">
   <div class="ai-head"><span class="pill accent">{{ icon("spark", 14) }} {{ name }}</span>
@@ -189,7 +189,7 @@
 </div>
 {% elif note and note.status in ("queued", "running") %}
 <p class="small ai"><span class="pill accent">{{ icon("spark", 14) }} {{ name }}</span>
-  {% if not set_up %}Asked {{ when(note.requested_at) }}, but this model is no longer set up: ask another.{% elif note.status == "running" %}Answering…{% if note.tries %} (try {{ note.tries + 1 }}){% endif %}{% elif note.tries %}Waiting to try again: {{ note.error }}. Tried {{ note.tries }} time{{ "s" if note.tries != 1 }}; the next try is in about a minute.{% elif limited %}Waiting: today's limit of requests is used up (until midnight UTC).{% else %}Asked {{ when(note.requested_at) }}; the answer appears here.{% endif %}</p>
+  {% if not set_up %}Asked {{ when(note.requested_at) }}, but this model is no longer set up: ask another.{% elif note.status == "running" %}Answering…{% if note.tries %} (try {{ note.tries + 1 }}){% endif %}{% elif note.tries %}Waiting to try again{% if wait %} at {{ when(wait) }}{% endif %}: {{ note.error }}. Tried {{ note.tries }} time{{ "s" if note.tries != 1 }}{% if not wait %}; the next try is in about a minute{% endif %}.{% elif limited %}Waiting: today's limit of requests is used up (until midnight UTC).{% elif wait %}Waiting: this model turned down the last request it was sent, and is asked again at {{ when(wait) }}.{% else %}Asked {{ when(note.requested_at) }}; the answer appears here.{% endif %}</p>
 {% elif note and note.status == "error" %}
 <p class="small error-text">{{ name }} couldn't answer: {{ note.error }}</p>
 {% endif %}
@@ -211,7 +211,7 @@
 </nav>
 {% endif %}
 {% if a.shown %}{{ ai_note(a.shown, a.names[a.shown.slot], a.shown.slot in a.limited, a.shown.slot in a.set_up,
-                         a.checks.get(a.shown.slot), can_suggest) }}{% endif %}
+                         a.checks.get(a.shown.slot), can_suggest, a.waits.get(a.shown.slot)) }}{% endif %}
 {% if a.pick %}
 <form method="post" action="{{ action }}" class="ask">
   {% if a.models|length > 1 %}

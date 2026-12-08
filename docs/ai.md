@@ -87,7 +87,7 @@ and set only `SCENTRY_AI_PROVIDER=llamacpp`. Then:
   `SCENTRY_AI_MODEL`. The server doesn't say a model's context there, so it isn't
   checked before sending.
 - **Loading**: while llama-server loads its model, requests wait and are sent again
-  every minute, as for a model that's busy.
+  later, as for a model that's busy.
 
 ## More than one model
 
@@ -164,19 +164,34 @@ review itself marks each noise item: whether it counts toward a suggestion, or w
 
 ## Limits and retries
 
-Each model answers at most `SCENTRY_AI_DAILY_LIMIT` requests a day, UTC (50 unless set;
+Each model is sent at most `SCENTRY_AI_DAILY_LIMIT` requests a day, UTC (50 unless set;
 `0` for no limit: an empty value means 50), and the System tab shows how many it has
-answered. A free tier with a small daily quota, like Gemini's, can have a limit of its
+used. A free tier with a small daily quota, like Gemini's, can have a limit of its
 own while a local model has none:
 
 ```sh
 SCENTRY_AI_DAILY_LIMIT=0      # a local model in the first slot
-SCENTRY_AI_2_DAILY_LIMIT=10   # Gemini's free tier in the second
+SCENTRY_AI_2_DAILY_LIMIT=20   # Gemini's free tier in the second
 ```
 
-Only answers count. A model that is overloaded or unreachable is asked again every
-minute, and those tries don't use up the day. While it waits, the request says why, and
-how many tries it has had; after 30 of them, about half an hour, it is given up.
+Gemini's free tier differs from model to model, and changes: AI Studio's rate-limit page
+(https://aistudio.google.com/rate-limit) shows each model's requests per day. Its day
+starts at midnight Pacific time, Scentry's at midnight UTC.
+
+A model that is overloaded, unreachable or over a quota is asked again later: a minute
+after the first try, then after 2, 4, 8, 16 and 32 minutes, then an hour; after 8 tries,
+about two hours, the request is given up. While it waits, the request says why, how many
+tries it has had and when the next is; the model's other requests wait with it.
+
+A try that a hosted API turns down (Anthropic's, or an OpenAI-compatible one such as
+Gemini's) counts against the daily limit, as the API may count it against its quota:
+Gemini's free tier counts the requests it refuses. A try that can't reach the API doesn't
+count, and neither does Ollama or llama-server being busy.
+
+When Gemini says the model's quota for the day is used up, its requests wait for the
+quota to be renewed at midnight Pacific time, rather than being sent, refused and counted
+again; the request and the System tab say until when. Restarting the ai service asks
+again at once, after setting up billing, say.
 
 A finding's explanation is usually a couple of thousand tokens; a scan's review with many
 findings, more (on Ollama, a long review may need a bigger `SCENTRY_AI_CONTEXT`; on

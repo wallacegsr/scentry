@@ -383,6 +383,8 @@ class AiState(Base):
     seen_at: Mapped[datetime.datetime | None] = mapped_column(default=None)  # heartbeat
     error: Mapped[str | None] = mapped_column(Text, default=None)  # the last failed request
     error_at: Mapped[datetime.datetime | None] = mapped_column(default=None)
+    # It turned down the last request (overloaded, over a quota): not asked before then.
+    wait_until: Mapped[datetime.datetime | None] = mapped_column(default=None)
 
 
 class NotifyState(Base):

@@ -184,6 +184,8 @@ class Answers:
     # quote is in its code or not (suggest.quote_state); a review's noise items, a line
     # each (suggest.noise_checks).
     checks: dict = field(default_factory=dict)
+    # By slot, when a model that turned down the last request it was sent is asked again.
+    waits: dict = field(default_factory=dict)
 
     @property
     def set_up(self) -> set[int]:
@@ -228,7 +230,8 @@ def ai_answers(request: Request, session: Session, kind: str, subject_id: int | 
     return Answers(notes, shown, ai_providers.names({n.slot: wrote(n) for n in notes}), models,
                    ai_providers.names({m.id: (m.model, m.provider) for m in models}), pick,
                    {m.id for m in models if ai.limit_reached(m, now)},
-                   ai.agreement(notes) if kind == "finding" else None)  # fmt: skip
+                   ai.agreement(notes) if kind == "finding" else None,
+                   waits={m.id: w for m in models if (w := ai.waiting(m, now))})  # fmt: skip
 
 
 def reviews_of(session: Session, scans) -> dict[int, tuple[str, str]]:

@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import icon %}
+{% from "_macros.html" import icon, when %}
 {% block title %}System · Scentry{% endblock %}
 
 {% macro status(st, text) -%}
@@ -98,6 +98,7 @@
             {%- if m.daily_limit %} · {{ m.used if m.day == now.date().isoformat() else 0 }} of {{ m.daily_limit }} today{% endif %}</span>
             {%- if m.id in state.ai_gone and state.ai_gone|length < ai_models|length %} <span class="pill bad">not answering</span>{% endif %}
             {%- if m.id in state.ai_limit %} <span class="pill warn">today's limit used up</span>{% endif %}
+            {%- if m.wait_until and m.wait_until > now %} <span class="pill warn">asked again at {{ when(m.wait_until) }}</span>{% endif %}
             {% if m.error %}<span class="error-text small">{{ m.error }} ({{ m.error_at|ago(now) }})</span>{% endif %}</li>
           {% endfor %}
         </ul>

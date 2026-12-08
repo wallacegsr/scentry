@@ -7,6 +7,7 @@ schema it is given; the answer is checked against it before anything is stored."
 
 from __future__ import annotations
 
+import datetime
 import json
 import re
 import urllib.error
@@ -19,6 +20,7 @@ from urllib.parse import urlsplit
 import anthropic
 
 from scentry.config import Settings
+from scentry.models import utcnow
 
 PROVIDERS = {"anthropic": "Anthropic", "ollama": "Ollama", "llamacpp": "llama.cpp",
              "openai": "OpenAI-compatible"}  # fmt: skip
@@ -46,7 +48,15 @@ class AiError(Exception):
 
 
 class Retry(Exception):
-    """The model couldn't be reached or was busy: try the same request again later."""
+    """Not answered, but worth sending again later: the model couldn't be reached, was
+    busy, or is over a quota. `reached`: an API got the request and turned it down, and
+    may count it against a quota (Gemini's does), so Scentry counts it too. `until`: not
+    before then, as when a daily quota is used up."""
+
+    def __init__(self, message: str, *, reached: bool = False,
+                 until: datetime.datetime | None = None):  # fmt: skip
+        super().__init__(message)
+        self.reached, self.until = reached, until
 
 
 @dataclass(slots=True)
@@ -211,14 +221,15 @@ class Claude:
                                "format": {"type": "json_schema", "schema": schema}},  # fmt: skip
                 **extra,
             )
-        except (anthropic.RateLimitError, anthropic.InternalServerError,
-                anthropic.APIConnectionError) as e:  # fmt: skip
+        except (anthropic.RateLimitError, anthropic.InternalServerError) as e:
+            raise Retry(_api_message(e), reached=True) from e
+        except anthropic.APIConnectionError as e:
             raise Retry(_api_message(e)) from e
         except anthropic.AuthenticationError as e:
             raise AiError(f"Anthropic refused the API key ({self.key_var}).") from e
         except anthropic.APIStatusError as e:
             if e.status_code >= 500:
-                raise Retry(_api_message(e)) from e
+                raise Retry(_api_message(e), reached=True) from e
             raise AiError(_api_message(e)) from e
 
         if response.stop_reason == "refusal":
@@ -289,6 +300,9 @@ def _json(raw: bytes) -> Any:
         return None
 
 
+_QUOTA_LINE = "Quota exceeded for metric:"  # in Gemini's message, after two links
+
+
 def _error_text(data: Any) -> str:
     """The message in an error body: Ollama's {"error": "..."}, OpenAI's {"error":
     {"message": "..."}}, or Gemini's, which is OpenAI's in a list."""
@@ -298,9 +312,57 @@ def _error_text(data: Any) -> str:
         err = data.get("error")
         if isinstance(err, dict):
             err = err.get("message")
+        if isinstance(err, str) and (at := err.find(_QUOTA_LINE)) > 0:
+            err = err[at:]  # the part that names the quota, which the cut would lose
         if err:
             return _cut(err)
     return ""
+
+
+def _quota(data: Any) -> tuple[str, bool] | None:
+    """The quota a 429 from Google's API says is used up, from the details it sends with
+    it (Gemini's: "GenerateRequestsPerDayPerProjectPerModel-FreeTier, limit 20"), and
+    whether it is a daily one; None without them."""
+    if isinstance(data, list) and data:
+        data = data[0]
+    err = data.get("error") if isinstance(data, dict) else None
+    details = err.get("details") if isinstance(err, dict) else None
+    found = []
+    for d in details if isinstance(details, list) else ():
+        if isinstance(d, dict) and str(d.get("@type", "")).endswith("QuotaFailure"):
+            for v in d.get("violations") or ():
+                if isinstance(v, dict) and isinstance(q := v.get("quotaId"), str) and q:
+                    value = v.get("quotaValue")
+                    found.append((_cut(f"{q}, limit {value}" if value else q, 200),
+                                  "PerDay" in q))  # fmt: skip
+    return max(found, key=lambda f: f[1], default=None)  # a daily one, if any
+
+
+# Google's daily quotas start afresh at midnight in California. US daylight time (since
+# 2007) runs from 2am on the second Sunday of March to 2am on the first Sunday of
+# November: 10:00 and 09:00 UTC.
+PACIFIC = datetime.timedelta(hours=8)
+HOUR = datetime.timedelta(hours=1)
+QUOTA_SLACK = datetime.timedelta(minutes=5)  # past the reset, to be sure
+
+
+def _daylight(year: int) -> tuple[datetime.date, datetime.date]:
+    march, november = datetime.date(year, 3, 8), datetime.date(year, 11, 1)
+    return (march + datetime.timedelta(days=(6 - march.weekday()) % 7),
+            november + datetime.timedelta(days=(6 - november.weekday()) % 7))  # fmt: skip
+
+
+def google_day_end(now: datetime.datetime) -> datetime.datetime:
+    """When the day's quota at Google is renewed, after `now` (naive UTC, like the
+    result): the next midnight in California, and a few minutes."""
+    start, end = _daylight(now.year)
+    summer = (datetime.datetime.combine(start, datetime.time(10)) <= now
+              < datetime.datetime.combine(end, datetime.time(9)))  # fmt: skip
+    day = (now - PACIFIC + (HOUR if summer else datetime.timedelta())).date()
+    day += datetime.timedelta(days=1)
+    start, end = _daylight(day.year)
+    offset = PACIFIC - HOUR if start < day <= end else PACIFIC  # that midnight's
+    return datetime.datetime.combine(day, datetime.time()) + offset + QUOTA_SLACK
 
 
 # --- Ollama -----------------------------------------------------------------------------
@@ -370,6 +432,7 @@ class Ollama:
 
 class OpenAICompatible:
     name = "openai"
+    counted = True  # a request it turns down counts: a hosted API may count it too
 
     def __init__(self, url: str, model: str, key: str, http: Callable[..., Reply],
                  key_var: str = "SCENTRY_AI_API_KEY"):  # fmt: skip
@@ -409,8 +472,14 @@ class OpenAICompatible:
         why = f"{said} (HTTP {reply.status})" if said else f"HTTP {reply.status}"
         if reply.status in (401, 403):
             raise AiError(f"The server refused the API key ({self.key_var}).")
+        if reply.status == 429 and (quota := _quota(reply.data)):
+            name, daily = quota
+            # Asked again every so often, a daily quota would only be refused (and
+            # counted) again until it is renewed.
+            raise Retry(f"Quota used up: {name} (HTTP 429)", reached=self.counted,
+                        until=google_day_end(utcnow()) if daily else None)  # fmt: skip
         if reply.status == 429 or reply.status >= 500:
-            raise Retry(why)
+            raise Retry(why, reached=self.counted)
         if reply.status != 200:
             raise AiError(why)
         choice = (data.get("choices") or [{}])[0]
@@ -439,6 +508,7 @@ class LlamaCpp(OpenAICompatible):
     --min-p...) is left to the options llama-server is started with."""
 
     name = "llamacpp"
+    counted = False  # your own server keeps no quota
 
     def __init__(self, url: str, model: str, key: str, http: Callable[..., Reply],
                  key_var: str = "SCENTRY_AI_API_KEY",

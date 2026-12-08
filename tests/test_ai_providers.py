@@ -3,6 +3,7 @@ Faked here; test_ollama_for_real asks a real Ollama when SCENTRY_TEST_OLLAMA nam
 
 from __future__ import annotations
 
+import datetime
 import json
 import os
 import socket
@@ -13,6 +14,7 @@ from fastapi.testclient import TestClient
 
 from scentry import ai, ai_providers, db
 from scentry.ai_providers import (
+    QUOTA_SLACK,
     AiError,
     Http,
     LlamaCpp,
@@ -196,14 +198,16 @@ def test_openai_compatible():
         ask(Reply(401, {"error": {"message": "bad key"}}))
     with pytest.raises(AiError, match="no such model"):
         ask(Reply(404, {"error": {"message": "no such model"}}))
-    with pytest.raises(Retry, match="slow down"):
+    with pytest.raises(Retry, match="slow down") as slow:
         ask(Reply(429, {"error": {"message": "slow down"}}))
+    assert slow.value.reached and slow.value.until is None  # it got there: counted
     # Gemini wraps its error in a list.
     overloaded = [{"error": {"code": 503, "status": "UNAVAILABLE",
                              "message": "The model is overloaded. Please try again later."}}]
     with pytest.raises(Retry) as busy:
         ask(Reply(503, overloaded))
     assert str(busy.value) == "The model is overloaded. Please try again later. (HTTP 503)"
+    assert busy.value.reached
     with pytest.raises(Retry, match="^HTTP 502$"):
         ask(Reply(502, None))
 
@@ -307,8 +311,11 @@ def test_llamacpp_errors():
         return LlamaCpp("http://l", model, "", FakeHttp(*replies)).ask(
             "s", "t", ai.FINDING_SCHEMA)  # fmt: skip
 
-    with pytest.raises(Retry, match="^llama-server is loading its model$"):
+    with pytest.raises(Retry, match="^llama-server is loading its model$") as loading:
         ask(LLAMA_LOADING)
+    with pytest.raises(Retry, match="^HTTP 500$") as failing:
+        ask(llama_props(), Reply(500, None))
+    assert not loading.value.reached and not failing.value.reached  # no quota to count
     with pytest.raises(Retry, match="^llama-server is loading its model$"):
         ask(llama_props(), LLAMA_LOADING)
     too_long = Reply(400, {"error": {"code": 400, "type": "exceed_context_size_error",
@@ -430,3 +437,125 @@ def test_ollama_for_real():
         p.ask(ai.SYSTEM, "🦀" * 20_000, ai.FINDING_SCHEMA)
     with pytest.raises(AiError, match="pull"):
         Ollama(url, "no-such-model:1b", 8192, Http(60)).ask("s", "t", ai.FINDING_SCHEMA)
+
+
+def gemini_quota(*quotas, message=None):
+    """Gemini's answer when a quota is used up: each (quota id, limit)."""
+    error = {"code": 429, "status": "RESOURCE_EXHAUSTED",
+             "message": message or "You exceeded your current quota, please check your plan "
+                                   "and billing details.",
+             "details": [{"@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                          "violations": [{"quotaMetric": "generativelanguage.googleapis.com/"
+                                                         "generate_content_free_tier_requests",
+                                          "quotaId": q, "quotaValue": str(limit),
+                                          "quotaDimensions": {"location": "global",
+                                                              "model": "gemini-3.8-flash"}}
+                                         for q, limit in quotas]},
+                         {"@type": "type.googleapis.com/google.rpc.RetryInfo",
+                          "retryDelay": "43s"}]}  # fmt: skip
+    return Reply(429, [{"error": error}])
+
+
+DAILY = "GenerateRequestsPerDayPerProjectPerModel-FreeTier"
+PER_MINUTE = "GenerateRequestsPerMinutePerProjectPerModel-FreeTier"
+
+
+def test_gemini_says_which_quota_is_used_up():
+    """A quota used up is named, with its limit, rather than cut off after Gemini's two
+    links; a daily one is waited out until Google renews it."""
+    def ask(reply):
+        gemini = OpenAICompatible("https://g/v1beta/openai", "gemini-3.8-flash", "k",
+                                  FakeHttp(reply))  # fmt: skip
+        with pytest.raises(Retry) as e:
+            gemini.ask("s", "t", ai.FINDING_SCHEMA)
+        return e.value
+
+    before = utcnow()
+    daily = ask(gemini_quota((DAILY, 20)))
+    assert str(daily) == f"Quota used up: {DAILY}, limit 20 (HTTP 429)"
+    assert daily.reached
+    assert daily.until in (ai_providers.google_day_end(before),
+                           ai_providers.google_day_end(utcnow()))  # fmt: skip
+    minute = ask(gemini_quota((PER_MINUTE, 5)))
+    assert str(minute) == f"Quota used up: {PER_MINUTE}, limit 5 (HTTP 429)"
+    assert minute.until is None  # asked again as usual
+    assert ask(gemini_quota((PER_MINUTE, 5), (DAILY, 20))).until  # the daily one wins
+
+    # Without the details, the message from the quota on.
+    said = ("You exceeded your current quota, please check your plan and billing details. "
+            "For more information on this error, head to: https://aistudio.google.com/docs/"
+            "rate-limits. To monitor your current usage, head to: https://ai.dev/rate-limit. "
+            "\n* Quota exceeded for metric: generativelanguage.googleapis.com/"
+            "generate_content_free_tier_requests, limit: 20, model: gemini-3.8-flash\n"
+            "Please retry in 43.6s.")  # fmt: skip
+    bare = ask(Reply(429, [{"error": {"code": 429, "message": said}}]))
+    assert str(bare) == ("Quota exceeded for metric: generativelanguage.googleapis.com/"
+                         "generate_content_free_tier_requests, limit: 20, model: "
+                         "gemini-3.8-flash Please retry in 43.6s. (HTTP 429)")  # fmt: skip
+    assert bare.until is None
+
+
+@pytest.mark.parametrize(("now", "renewed"), [
+    ("2026-12-07 23:24", "2026-12-08 08:05"),  # 15:24 in California
+    ("2026-12-08 07:59", "2026-12-08 08:05"),
+    ("2026-12-08 08:00", "2026-12-09 08:05"),  # just renewed
+    ("2026-07-01 06:59", "2026-07-01 07:05"),  # daylight time: midnight is 07:00 UTC
+    ("2026-07-01 07:00", "2026-07-02 07:05"),
+    ("2026-03-07 12:00", "2026-03-08 08:05"),  # daylight time starts at 2am on 8 March
+    ("2026-03-08 12:00", "2026-03-09 07:05"),
+    ("2026-10-31 12:00", "2026-11-01 07:05"),  # and ends at 2am on 1 November
+    ("2026-11-01 08:30", "2026-11-02 08:05"),  # 1:30, the first time
+    ("2026-11-01 09:30", "2026-11-02 08:05"),  # and the second
+    ("2026-12-31 20:00", "2027-01-01 08:05"),
+])  # fmt: skip
+def test_when_google_renews_a_daily_quota(now, renewed):
+    def at(s):
+        return datetime.datetime.strptime(s, "%Y-%m-%d %H:%M")
+
+    assert ai_providers.google_day_end(at(now)) == at(renewed)
+
+
+def test_google_day_end_keeps_to_californias_clock():
+    """Checked against the time zone database, where there is one, every half hour."""
+    zoneinfo = pytest.importorskip("zoneinfo")
+    try:
+        la = zoneinfo.ZoneInfo("America/Los_Angeles")
+    except zoneinfo.ZoneInfoNotFoundError:
+        pytest.skip("no time zone database")
+    now = datetime.datetime(2026, 1, 1)
+    while now < datetime.datetime(2029, 1, 1):
+        local = now.replace(tzinfo=datetime.UTC).astimezone(la)
+        midnight = datetime.datetime.combine(local.date() + datetime.timedelta(days=1),
+                                             datetime.time(), la)  # fmt: skip
+        assert ai_providers.google_day_end(now) == (
+            midnight.astimezone(datetime.UTC).replace(tzinfo=None) + QUOTA_SLACK), now
+        now += datetime.timedelta(minutes=30)
+
+
+def test_a_daily_quota_used_up_is_waited_out(tmp_path, monkeypatch):
+    """Gemini's daily quota used up: the model isn't asked again (to be refused, and
+    counted, again) until the quota is renewed, and the request isn't given up."""
+    monkeypatch.setattr(ai, "MAX_TRIES", 1)
+    s = settings().model_copy(update={"database_url": f"sqlite:///{tmp_path / 'q.db'}"})
+    db.configure(s.database_url)
+    with db.SessionLocal() as session:
+        t = Target(name="app", profile="owned", source="https://git.example/me/app.git")
+        session.add(t)
+        session.flush()
+        f = Finding(target_id=t.id, fingerprint="x", scanner="semgrep", rule_id="r",
+                    title="Shell injection", severity="high")  # fmt: skip
+        session.add(f)
+        session.commit()
+        note = ai.request(session, "finding", f.id, t.id, "admin")
+        http = FakeHttp(gemini_quota((DAILY, 20)), openai_ok(json.dumps(ANSWER)))
+        gemini = OpenAICompatible("https://g/v1beta/openai", "gemini-3.8-flash", "k", http)
+        assert ai.run_once(session, gemini, s) == "retry"
+        state = ai.state_row(session)
+        assert (note.status, note.tries, state.used) == ("queued", 1, 1)
+        assert note.error == state.error == f"Quota used up: {DAILY}, limit 20 (HTTP 429)"
+        assert state.wait_until > utcnow() + datetime.timedelta(minutes=5)
+        almost = state.wait_until - datetime.timedelta(minutes=1)
+        assert ai.run_once(session, gemini, s, almost) == "wait"
+        assert ai.run_once(session, gemini, s, state.wait_until) == "done"
+        assert (note.status, state.used, state.wait_until) == ("done", 2, None)
+        assert len(http.calls) == 2

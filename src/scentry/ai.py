@@ -50,8 +50,12 @@ PENDING = ("queued", "running")
 HEARTBEAT = datetime.timedelta(minutes=2)  # the portal calls the service gone after this
 STUCK = datetime.timedelta(minutes=15)  # a "running" note this old was interrupted
 LOOP_SECONDS = 3
-RETRY_SECONDS = 60  # after an overloaded or unreachable API
-MAX_TRIES = 30  # then the request is given up: about half an hour of an API that's down
+RETRY_SECONDS = 60  # how often a model that's waiting is looked at again
+# A request a model doesn't answer (overloaded, unreachable, over a quota) is sent again
+# after this many minutes, longer after each try, then every hour; and given up after
+# MAX_TRIES, about two hours of an API that's down.
+BACKOFF = (1, 2, 4, 8, 16, 32, 60)
+MAX_TRIES = 8
 BEAT_SECONDS = 30  # while a model answers, the service says it's alive this often
 # A scan review lists the findings by rule, the worst and most widespread first: one rule
 # found in hundreds of files is one line, so a few noisy rules can't crowd out the rest.
@@ -267,6 +271,17 @@ def request(session: Session, kind: str, subject_id: int, target_id: int,
 def limit_reached(state: AiState | None, now: datetime.datetime) -> bool:
     return bool(state and state.daily_limit and state.day == now.date().isoformat()
                 and state.used >= state.daily_limit)  # fmt: skip
+
+
+def waiting(state: AiState | None, now: datetime.datetime) -> datetime.datetime | None:
+    """When a model that turned down the last request is asked again; None if it's not
+    waiting."""
+    return state.wait_until if state and state.wait_until and state.wait_until > now else None
+
+
+def backoff(tries: int) -> datetime.timedelta:
+    """How long to wait after a request's nth try went unanswered."""
+    return datetime.timedelta(minutes=BACKOFF[min(max(tries, 1), len(BACKOFF)) - 1])
 
 
 # --- what the model is shown ----------------------------------------------------------------
@@ -637,7 +652,7 @@ def _alive(slot: int = 1) -> Iterator[None]:
 def run_once(session: Session, provider: Provider, settings: Settings,
              now: datetime.datetime | None = None, slot: int = 1) -> str:  # fmt: skip
     """Answer the oldest request waiting for this model (slot). Returns "idle", "limit",
-    "done", "error" or "retry"."""
+    "wait" (it turned down the last one: not yet), "done", "error" or "retry"."""
     now = now or utcnow()
     state = state_row(session, slot)
     state.seen_at = now
@@ -655,6 +670,9 @@ def run_once(session: Session, provider: Provider, settings: Settings,
     if limit_reached(state, now):
         session.commit()
         return "limit"
+    if waiting(state, now):
+        session.commit()
+        return "wait"
 
     if note.kind == "finding":
         subject = session.get(Finding, note.subject_id)
@@ -676,9 +694,12 @@ def run_once(session: Session, provider: Provider, settings: Settings,
     except Retry as e:
         note.tries = (note.tries or 0) + 1
         state.error, state.error_at = str(e), utcnow()
-        # Not counted against the daily limit: tried every minute, an outage would use up
-        # the day's in minutes. Down for long, it stops trying.
-        if note.tries >= MAX_TRIES:
+        if e.reached:  # the API may count it against a quota, so this counts it too
+            _count(state, utcnow())
+        # Each wait longer than the last, so an outage or a quota isn't asked every minute
+        # (and doesn't use up the day's requests). A daily quota is waited out.
+        state.wait_until = e.until or utcnow() + backoff(note.tries)
+        if note.tries >= MAX_TRIES and e.until is None:
             note.status, note.finished_at = "error", utcnow()
             note.error = f"{e}. Gave up after {note.tries} tries; ask again later."
             session.commit()
@@ -688,8 +709,9 @@ def run_once(session: Session, provider: Provider, settings: Settings,
         # Shown on the request while it waits: why it hasn't been answered yet.
         note.status, note.started_at, note.error = "queued", None, str(e)
         session.commit()
-        log.warning("%s (%s) couldn't answer, trying again in a minute: %s", provider.model,
-                    ai_providers.PROVIDERS[provider.name], e)  # fmt: skip
+        log.warning("%s (%s) couldn't answer, trying again at %s UTC: %s", provider.model,
+                    ai_providers.PROVIDERS[provider.name],
+                    f"{state.wait_until:%Y-%m-%d %H:%M}", e)  # fmt: skip
         return "retry"
     except AiError as e:  # it reached the model, and isn't tried again: counted
         _count(state, utcnow())
@@ -703,7 +725,7 @@ def run_once(session: Session, provider: Provider, settings: Settings,
     note.error = None  # a try that didn't go through, before this one
     note.model, note.input_tokens, note.output_tokens = (
         answer.model, answer.input_tokens, answer.output_tokens)  # fmt: skip
-    state.error = state.error_at = None
+    state.error = state.error_at = state.wait_until = None
     state.model = provider.model or state.model  # llama.cpp's, named once it's up
     session.commit()
     log.info("%s explained %s %s (%s in, %s out)", answer.model, note.kind, note.subject_id,
@@ -808,7 +830,7 @@ def _work(slot: int, provider: Provider, settings: Settings) -> None:
             log.exception("ai pass failed (%s)", provider.model)
         if outcome in ("done", "error"):
             continue  # more may be waiting
-        time.sleep(RETRY_SECONDS if outcome in ("retry", "limit") else LOOP_SECONDS)
+        time.sleep(RETRY_SECONDS if outcome in ("retry", "limit", "wait") else LOOP_SECONDS)
 
 
 def start(settings: Settings) -> list[tuple[int, Provider]]:
@@ -828,8 +850,10 @@ def start(settings: Settings) -> list[tuple[int, Provider]]:
             state.daily_limit = setup.daily_limit
             if n == 1:
                 state.auto_review = settings.ai_auto_review  # for the portal to show
-            # A fresh start that passes the check clears an old problem from the System tab.
+            # A fresh start that passes the check clears an old problem from the System tab,
+            # and is asked straight away (a quota may have been raised).
             state.error, state.error_at = problem, (utcnow() if problem else None)
+            state.wait_until = None
             session.commit()
         if provider is None:
             if n == 1 or setup.provider:
