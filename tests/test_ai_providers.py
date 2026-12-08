@@ -241,6 +241,44 @@ ONE_MODEL = Reply(200, {"object": "list", "data": [{"id": "/models/Qwen4-14B-Q4_
 TWO_MODELS = Reply(200, {"data": [{"id": "qwen"}, {"id": "gemma"}]})
 
 
+def test_errors_keep_what_the_server_said_for_the_log():
+    """The request shows a line of why; `detail` keeps the rest, for the log."""
+    def ask(*replies):
+        with pytest.raises((AiError, Retry)) as raised:
+            OpenAICompatible("http://lm/v1", "gpt-x", "", FakeHttp(*replies)).ask(
+                "s", "t", ai.FINDING_SCHEMA)  # fmt: skip
+        return raised.value
+
+    quota = ask(gemini_quota((DAILY, 20)))
+    assert str(quota) == f"Quota used up: {DAILY}, limit 20 (HTTP 429)"
+    assert quota.detail.startswith("HTTP 429: [\n  {\n")
+    for said in ("generate_content_free_tier_requests", "check your plan", "RetryInfo", "43s"):
+        assert said in quota.detail  # all of it, not only the quota's name
+    gateway = ask(Reply(502, None, "<html><h1>502 Bad Gateway</h1></html>"))
+    assert (str(gateway), gateway.detail) == ("HTTP 502",
+                                              "HTTP 502: <html><h1>502 Bad Gateway</h1></html>")
+    assert ask(Reply(503, None)).detail is None  # nothing more to say
+    cut = ask(openai_ok('{"summary": "It', finish="length"))
+    assert cut.detail == 'Its answer (15 characters):\n{"summary": "It'
+    garbled = ask(openai_ok("Sure! Here it is."))
+    assert str(garbled) == "The answer wasn't in the expected form."
+    assert garbled.detail.startswith("Not JSON: Expecting value: line 1 column 1 (char 0). "
+                                     "Its answer (17 characters):\nSure! Here it is.")
+    declined = ask(openai_ok(None, refusal="I can't help with that."))
+    assert declined.detail == "I can't help with that."
+
+    too_long = Reply(400, {"error": "the input length exceeds the context length"})
+    with pytest.raises(AiError) as raised:
+        Ollama("http://o", "qwen3:4b", 32768, FakeHttp(too_long)).ask("s", "t", ai.FINDING_SCHEMA)
+    assert raised.value.detail == ('HTTP 400: {\n  "error": "the input length exceeds the '
+                                   'context length"\n}')  # fmt: skip
+
+    long = "".join(f"{n:05}" for n in range(2000))  # 10000 characters
+    kept = ai_providers._long(long)
+    assert kept.startswith(long[:2000]) and kept.endswith(long[-2000:])
+    assert len(kept) == ai_providers.DETAIL_CHARS + 3  # and "\n…\n" between
+
+
 def test_llamacpp_needs_no_model_name():
     p, off = ai_providers.make(settings(ai_provider="llamacpp"))
     assert off == "" and (p.name, p.model) == ("llamacpp", "")
@@ -361,8 +399,10 @@ def test_http_unreachable_is_retried_and_silence_is_an_error():
     with socket.socket() as s:  # a port nothing listens on
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
-    with pytest.raises(Retry, match="Can't reach"):
-        Http(5)("GET", f"http://127.0.0.1:{port}/api/tags")
+    with pytest.raises(Retry, match=f"^Can't reach 127.0.0.1:{port}: ") as unreachable:
+        Http(5)("GET", f"http://me:hunter22@127.0.0.1:{port}/api/tags")
+    assert unreachable.value.detail.startswith(f"GET http://127.0.0.1:{port}/api/tags: ")
+    assert "hunter22" not in f"{unreachable.value} {unreachable.value.detail}"
 
     server = socket.socket()
     server.bind(("127.0.0.1", 0))
@@ -426,11 +466,15 @@ def test_a_model_is_given_up_only_when_it_stops_writing():
     assert json.loads(reply.data["choices"][0]["message"]["content"]) == ANSWER
     # The server's pings keep the connection open, but aren't the model writing.
     ping = b": ping\n"
-    with pytest.raises(TimeoutError):
-        stream([event({"reasoning_content": "Hmm. "}), ping, ping, ping] + end,
-               100, 400, 690, 701)
-    with pytest.raises(TimeoutError):  # waiting for a slot, or reading the material
-        stream([ping, ping, ping] + end, 300, 590, 610)
+    wrote = [event({"reasoning_content": "Hmm. "}), event({"content": '{"summary": '})]
+    with pytest.raises(ai_providers.Stalled) as stalled:
+        stream(wrote + [ping, ping, ping] + end, 90, 100, 400, 690, 701)
+    assert str(stalled.value) == ("It wrote 1 piece of thinking and 12 characters of its "
+                                  "answer, the last 100 s after the request was sent, then "
+                                  'nothing. Its answer so far:\n{"summary": ')  # fmt: skip
+    with pytest.raises(ai_providers.Stalled, match="^Nothing of an answer came: the server "
+                                                   "may have been busy"):  # fmt: skip
+        stream([ping, ping, ping] + end, 300, 590, 610)  # waiting for a slot, reading
     # Ended without finishing: the connection dropped.
     with pytest.raises(ConnectionError):
         stream([event({"content": "{"})], 1)
@@ -502,6 +546,13 @@ def test_http_reads_a_streamed_answer():
                         pause=0.2)  # fmt: skip
         elif handler.path == "/dropped":
             send_events(handler, [event({"content": "{"})], end=False)
+        elif handler.path == "/gateway":
+            body = b"<html><h1>502 Bad Gateway</h1></html>"
+            handler.send_response(502)
+            handler.send_header("Content-Type", "text/html")
+            handler.send_header("Content-Length", str(len(body)))
+            handler.end_headers()
+            handler.wfile.write(body)
         else:
             send_events(handler, STREAM)
 
@@ -509,10 +560,17 @@ def test_http_reads_a_streamed_answer():
         reply = Http(5)("POST", f"{url}/v1/chat/completions", {"stream": True}, stream=True)
         assert reply.data["choices"][0]["message"]["content"] == WRITTEN
         assert Http(5)("POST", f"{url}/whole", {}, stream=True) == Reply(200, {"choices": []})
-        with pytest.raises(AiError, match=r"^The model wrote nothing for 1 s \(SCENTRY_AI"):
+        with pytest.raises(AiError, match=r"^The model wrote nothing for 1 s \(SCENTRY_AI") \
+                as stalled:  # fmt: skip
             Http(1)("POST", f"{url}/pings", {}, stream=True)
+        assert stalled.value.detail == (f"POST {url}/pings\nIt wrote 1 piece of thinking and "
+                                        "0 characters of its answer, the last 0 s after the "
+                                        "request was sent, then nothing.")  # fmt: skip
         with pytest.raises(Retry):
             Http(5)("POST", f"{url}/dropped", {}, stream=True)
+        # An error page, not JSON: kept as it was, for the log.
+        assert Http(5)("POST", f"{url}/gateway", {}) == \
+            Reply(502, None, "<html><h1>502 Bad Gateway</h1></html>")  # fmt: skip
 
 
 def test_a_slow_model_is_not_taken_for_an_interrupted_one(tmp_path):

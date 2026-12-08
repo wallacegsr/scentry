@@ -198,6 +198,12 @@ quota to be renewed at midnight Pacific time, rather than being sent, refused an
 again; the request and the System tab say until when. Restarting the ai service asks
 again at once, after setting up billing, say.
 
+A request that isn't answered says why in a line, as does the System tab. **Details in
+the log** opens the Log page at that request's messages, which have the rest when the
+message is opened: what the server sent back, whole (Gemini's says which quota, and
+when to try again), the answer that couldn't be used, or, for llama.cpp, what the model
+had written before it stopped.
+
 A finding's explanation is usually a couple of thousand tokens; a scan's review with many
 findings, more (on Ollama, a long review may need a bigger `SCENTRY_AI_CONTEXT`; on
 llama.cpp, a bigger `-c`). A local

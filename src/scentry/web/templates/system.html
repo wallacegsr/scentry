@@ -99,7 +99,7 @@
             {%- if m.id in state.ai_gone and state.ai_gone|length < ai_models|length %} <span class="pill bad">not answering</span>{% endif %}
             {%- if m.id in state.ai_limit %} <span class="pill warn">today's limit used up</span>{% endif %}
             {%- if m.wait_until and m.wait_until > now %} <span class="pill warn">asked again at {{ when(m.wait_until) }}</span>{% endif %}
-            {% if m.error %}<span class="error-text small">{{ m.error }} ({{ m.error_at|ago(now) }})</span>{% endif %}</li>
+            {% if m.error %}<span class="error-text small">{{ m.error }} ({{ m.error_at|ago(now) }}) <a href="/log?service=ai&amp;level=warning#log">Details in the log</a></span>{% endif %}</li>
           {% endfor %}
         </ul>
         <p class="muted small">On request, from a finding or a scan{% if ai_models|length > 1 %}: the page asks which model{% endif %}.

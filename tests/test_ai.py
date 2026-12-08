@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import logging
 import time
 from types import SimpleNamespace
 
@@ -546,6 +547,51 @@ def test_the_page_says_why_a_request_waits(settings):
     assert ("Waiting: this model turned down the last request it was sent, and is asked "
             f"again at {shown}.") in page
     assert client.get("/system", auth=auth).text.count(f"asked again at {shown}") == 2
+
+    # Each says a line of why; the log has more, a link away.
+    in_log = f'<a href="/log?service=ai&amp;q=finding+{fid}#log">Details in the log</a>'
+    assert in_log in client.get(f"/findings/{fid}?ai=2", auth=auth).text
+    with db.SessionLocal() as session:
+        failed = ai.note_for(session, "finding", fid, slot=2)
+        failed.status, failed.error = "error", "No answer within 600 s (SCENTRY_AI_TIMEOUT)."
+        state = ai.state_row(session, 2)
+        state.error, state.error_at = failed.error, utcnow()
+        session.commit()
+    page = client.get(f"/findings/{fid}?ai=2", auth=auth).text
+    assert f"couldn't answer: No answer within 600 s (SCENTRY_AI_TIMEOUT). {in_log}" in page
+    system = client.get("/system", auth=auth).text
+    assert '<a href="/log?service=ai&amp;level=warning#log">Details in the log</a>' in system
+
+
+def test_the_log_has_the_whole_error(session, settings, caplog):
+    """A request shows a line of why it wasn't answered; the log has more, on the lines
+    after: what the API sent back, whole, and an answer that couldn't be used."""
+    f = owned_finding(session)
+    note = ai.request(session, "finding", f.id, f.target_id, "admin")
+    request = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
+    long = "Number of request tokens has exceeded your per-minute rate limit. " + "x" * 400
+    limited = anthropic.RateLimitError(
+        "limited", body={"type": "error", "error": {"type": "rate_limit_error", "message": long}},
+        response=httpx2.Response(429, request=request, headers={"request-id": "req_42"}))
+    with caplog.at_level(logging.WARNING, logger="scentry.ai"):
+        assert ai.run_once(session, provider(FakeClaude(limited)), settings) == "retry"
+    first, _, rest = caplog.records[-1].getMessage().partition("\n")
+    assert note.error.endswith("…") and len(note.error) < 320  # a line, on the request
+    assert first.startswith(f"finding {f.id}, claude-opus-5-5 (Anthropic) couldn't answer, "
+                            "trying again at ") and first.endswith(note.error)  # fmt: skip
+    assert rest.startswith("HTTP 429, request id req_42: {")
+    assert json.loads(rest.partition(": ")[2])["error"]["message"] == long  # whole
+
+    caplog.clear()
+    unusable = {"summary": "no other fields"}
+    with caplog.at_level(logging.WARNING, logger="scentry.ai"):
+        assert ai.run_once(session, provider(FakeClaude(unusable)), settings,
+                           ai.state_row(session).wait_until) == "error"  # fmt: skip
+    written = json.dumps(unusable)
+    assert caplog.records[-1].getMessage() == (
+        f"finding {f.id}, claude-opus-5-5: The answer wasn't in the expected form.\n"
+        f"Not the fields and choices asked for. Its answer ({len(written)} characters):\n"
+        f"{written}")  # fmt: skip
 
 
 def _set_up(session, *slots):

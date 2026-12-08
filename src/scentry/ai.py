@@ -618,6 +618,13 @@ def _by_rule(found: list[Finding], *, scored: bool) -> list[str]:
 # --- the service ----------------------------------------------------------------------------
 
 
+def _told(e: AiError | Retry) -> str:
+    """An error for the log: the line the request shows, then its detail (what the server
+    sent back, whole; the answer that couldn't be used) on the lines after, which the Log
+    page shows when the message is opened."""
+    return f"{e}\n{e.detail}" if e.detail else str(e)
+
+
 def _count(state: AiState, now: datetime.datetime) -> None:
     today = now.date().isoformat()
     if state.day != today:
@@ -704,21 +711,21 @@ def run_once(session: Session, provider: Provider, settings: Settings,
             note.error = f"{e}. Gave up after {note.tries} tries; ask again later."
             session.commit()
             log.warning("%s %s, %s: gave up after %s tries: %s", note.kind, note.subject_id,
-                        provider.model, note.tries, e)  # fmt: skip
+                        provider.model, note.tries, _told(e))  # fmt: skip
             return "error"
         # Shown on the request while it waits: why it hasn't been answered yet.
         note.status, note.started_at, note.error = "queued", None, str(e)
         session.commit()
-        log.warning("%s (%s) couldn't answer, trying again at %s UTC: %s", provider.model,
-                    ai_providers.PROVIDERS[provider.name],
-                    f"{state.wait_until:%Y-%m-%d %H:%M}", e)  # fmt: skip
+        log.warning("%s %s, %s (%s) couldn't answer, trying again at %s UTC: %s", note.kind,
+                    note.subject_id, provider.model, ai_providers.PROVIDERS[provider.name],
+                    f"{state.wait_until:%Y-%m-%d %H:%M}", _told(e))  # fmt: skip
         return "retry"
     except AiError as e:  # it reached the model, and isn't tried again: counted
         _count(state, utcnow())
         note.status, note.error, note.finished_at = "error", str(e), utcnow()
         state.error, state.error_at = str(e), utcnow()
         session.commit()
-        log.warning("%s %s, %s: %s", note.kind, note.subject_id, provider.model, e)
+        log.warning("%s %s, %s: %s", note.kind, note.subject_id, provider.model, _told(e))
         return "error"
     _count(state, utcnow())
     note.status, note.finished_at, note.result = "done", utcnow(), answer.result

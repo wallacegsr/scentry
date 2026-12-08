@@ -45,20 +45,30 @@ FALLBACK_BETA = "server-side-fallback-2026-07-01"
 _FALLBACK_MODELS = ("claude-opus-5", "claude-fable-5", "claude-mythos-5", "claude-sonnet-5-5")
 
 
+DETAIL_CHARS = 4000  # of an error's detail, for the log
+
+
 class AiError(Exception):
-    """A request that can't be answered: shown on the note."""
+    """A request that can't be answered: shown on the note, in a line. `detail`: more of
+    what happened, for the log (what the server sent back, whole; the model's answer that
+    couldn't be used)."""
+
+    def __init__(self, message: str, *, detail: str | None = None):
+        super().__init__(message)
+        self.detail = detail
 
 
 class Retry(Exception):
     """Not answered, but worth sending again later: the model couldn't be reached, was
     busy, or is over a quota. `reached`: an API got the request and turned it down, and
     may count it against a quota (Gemini's does), so Scentry counts it too. `until`: not
-    before then, as when a daily quota is used up."""
+    before then, as when a daily quota is used up. `detail`: as AiError's."""
 
     def __init__(self, message: str, *, reached: bool = False,
-                 until: datetime.datetime | None = None):  # fmt: skip
+                 until: datetime.datetime | None = None,
+                 detail: str | None = None):  # fmt: skip
         super().__init__(message)
-        self.reached, self.until = reached, until
+        self.reached, self.until, self.detail = reached, until, detail
 
 
 @dataclass(slots=True)
@@ -178,14 +188,17 @@ _FENCED = re.compile(r"^\s*```(?:json)?\s*(.*?)\s*```\s*$", re.DOTALL)
 def parse(text: str, schema: dict) -> dict[str, Any]:
     """The answer, if it is the JSON asked for. (Models that don't constrain their output
     sometimes wrap it in a Markdown code fence: that much is forgiven.)"""
+    answer = text
     if m := _FENCED.match(text or ""):
         text = m[1]
     try:
         result = json.loads(text)
     except ValueError as e:
-        raise AiError("The answer wasn't in the expected form.") from e
+        raise AiError("The answer wasn't in the expected form.",
+                      detail=_wrote(answer, f"Not JSON: {e}")) from e  # fmt: skip
     if not _shape(result, schema):
-        raise AiError("The answer wasn't in the expected form.")
+        raise AiError("The answer wasn't in the expected form.",
+                      detail=_wrote(answer, "Not the fields and choices asked for"))  # fmt: skip
     for key in ("priorities", "noise"):
         if key in result:
             result[key] = result[key][:5]
@@ -195,6 +208,20 @@ def parse(text: str, schema: dict) -> dict[str, Any]:
 def _cut(text: object, limit: int = 300) -> str:
     s = " ".join(str(text or "").split())
     return s if len(s) <= limit else s[:limit] + "…"
+
+
+def _long(text: str, limit: int = DETAIL_CHARS) -> str:
+    """Text for the log: whole, or its start and its end."""
+    if len(text) <= limit:
+        return text
+    head = limit // 2
+    return f"{text[:head]}\n…\n{text[-(limit - head):]}"
+
+
+def _wrote(text: str | None, why: str = "") -> str:
+    """An answer that couldn't be used, for the log."""
+    text = text or ""
+    return _long(f"{why}{'. ' if why else ''}Its answer ({len(text)} characters):\n{text}")
 
 
 # --- Claude, through Anthropic's API ---------------------------------------------------
@@ -224,24 +251,26 @@ class Claude:
                 **extra,
             )
         except (anthropic.RateLimitError, anthropic.InternalServerError) as e:
-            raise Retry(_api_message(e), reached=True) from e
+            raise Retry(_api_message(e), reached=True, detail=_api_detail(e)) from e
         except anthropic.APIConnectionError as e:
-            raise Retry(_api_message(e)) from e
+            raise Retry(_api_message(e), detail=_api_detail(e)) from e
         except anthropic.AuthenticationError as e:
-            raise AiError(f"Anthropic refused the API key ({self.key_var}).") from e
+            raise AiError(f"Anthropic refused the API key ({self.key_var}).",
+                          detail=_api_detail(e)) from e  # fmt: skip
         except anthropic.APIStatusError as e:
             if e.status_code >= 500:
-                raise Retry(_api_message(e), reached=True) from e
-            raise AiError(_api_message(e)) from e
+                raise Retry(_api_message(e), reached=True, detail=_api_detail(e)) from e
+            raise AiError(_api_message(e), detail=_api_detail(e)) from e
 
+        text_out = next((b.text for b in response.content if b.type == "text"), "")
         if response.stop_reason == "refusal":
             details = getattr(response, "stop_details", None)
             category = getattr(details, "category", None)
             raise AiError("Claude declined to answer" + (f" ({category})" if category else "")
-                          + ".")  # fmt: skip
+                          + ".", detail=_long(f"{details!r}") if details else None)  # fmt: skip
         if response.stop_reason == "max_tokens":
-            raise AiError("The answer was cut off.")
-        text_out = next((b.text for b in response.content if b.type == "text"), "")
+            raise AiError("The answer was cut off.",
+                          detail=_wrote(text_out, f"It reached {MAX_TOKENS} tokens"))  # fmt: skip
         usage = response.usage
         return Answer(parse(text_out, schema), response.model, usage.input_tokens or 0,
                       usage.output_tokens or 0)  # fmt: skip
@@ -255,6 +284,18 @@ def _api_message(e: anthropic.APIError) -> str:
     return _cut(f"{text} (HTTP {status})" if status else text)
 
 
+def _api_detail(e: anthropic.APIError) -> str:
+    """What Anthropic's API sent back, whole, and its request id (which its support asks
+    for); for a connection that failed, why."""
+    status, request = getattr(e, "status_code", None), getattr(e, "request_id", None)
+    head = ", ".join(([f"HTTP {status}"] if status else [])
+                     + ([f"request id {request}"] if request else []))  # fmt: skip
+    body = getattr(e, "body", None)
+    said = json.dumps(body, indent=2) if body is not None else \
+        f"{e.__class__.__name__}: {e}" + (f" ({e.__cause__!r})" if e.__cause__ else "")
+    return _long(f"{head}: {said}" if head else said)
+
+
 # --- plain HTTP, for Ollama, llama.cpp and OpenAI-compatible servers -------------------
 
 
@@ -262,6 +303,25 @@ def _api_message(e: anthropic.APIError) -> str:
 class Reply:
     status: int
     data: Any  # the JSON body, or None
+    text: str = ""  # the body, when it isn't JSON (an error page), for the log
+
+
+def _said(reply: Reply) -> str | None:
+    """What a server sent back with an error, whole, for the log."""
+    if reply.data is not None:
+        return _long(f"HTTP {reply.status}: {json.dumps(reply.data, indent=2)}")
+    return _long(f"HTTP {reply.status}: {reply.text}") if reply.text.strip() else None
+
+
+def _host(url: str) -> str:
+    """A server's host and port, without any user name and password."""
+    return urlsplit(url).netloc.rpartition("@")[2]
+
+
+def _where(method: str, url: str) -> str:
+    """A request, for the log: without any user name and password in its address."""
+    parts = urlsplit(url)
+    return f"{method} {parts.scheme}://{_host(url)}{parts.path}"
 
 
 class Http:
@@ -290,17 +350,28 @@ class Http:
                     return _streamed(res, wait, sent)
                 return Reply(res.status, _json(res.read()))
         except urllib.error.HTTPError as e:
-            return Reply(e.code, _json(e.read()))
+            raw = e.read()
+            data = _json(raw)
+            text = raw[:DETAIL_CHARS].decode("utf-8", "replace") if data is None else ""
+            return Reply(e.code, data, text)
         except TimeoutError as e:
             said = f"The model wrote nothing for {wait} s" if stream else \
                 f"No answer within {wait} s"  # fmt: skip
-            raise AiError(f"{said} (SCENTRY_AI_TIMEOUT).") from e
+            more = f"\n{e}" if isinstance(e, Stalled) else ""
+            raise AiError(f"{said} (SCENTRY_AI_TIMEOUT).",
+                          detail=f"{_where(method, url)}{more}") from e  # fmt: skip
         except urllib.error.URLError as e:
+            host, why = _host(url), f"{_where(method, url)}: {e.reason!r}"
             if isinstance(e.reason, TimeoutError):
-                raise Retry(f"{urlsplit(url).netloc} didn't respond") from e
-            raise Retry(f"Can't reach {urlsplit(url).netloc}: {_cut(e.reason, 200)}") from e
+                raise Retry(f"{host} didn't respond", detail=why) from e
+            raise Retry(f"Can't reach {host}: {_cut(e.reason, 200)}", detail=why) from e
         except (OSError, HTTPException) as e:  # a connection dropped mid-answer
-            raise Retry(f"{urlsplit(url).netloc}: {_cut(e, 200)}") from e
+            raise Retry(f"{_host(url)}: {_cut(e, 200)}",
+                        detail=f"{_where(method, url)}: {e!r}") from e  # fmt: skip
+
+
+class Stalled(TimeoutError):
+    """A streamed answer the model stopped writing: what came before, for the log."""
 
 
 def _streamed(lines: Iterable[bytes], wait: float, since: float,
@@ -309,44 +380,60 @@ def _streamed(lines: Iterable[bytes], wait: float, since: float,
     "data: [DONE]"), put together as the one it would have sent whole. Each piece of the
     answer, or of the model's thinking, restarts the clock (from `since`, when the request
     was sent); what else the server sends doesn't, as llama-server's pings every 30 s, so
-    a model that stops writing is given up after `wait` seconds (TimeoutError)."""
+    a model that stops writing is given up after `wait` seconds (Stalled)."""
     whole: dict[str, Any] = {}
     content: list[str] = []
     refusal: list[str] = []
-    finish = None
-    for raw in lines:
-        line, wrote = raw.strip(), False
-        data = line[5:].strip() if line.startswith(b"data:") else b""
-        if data == b"[DONE]":
-            break
-        chunk = _json(data) if data else None
-        if isinstance(chunk, dict) and chunk.get("error"):
-            code = chunk["error"].get("code") if isinstance(chunk["error"], dict) else None
-            ok = isinstance(code, int) and not isinstance(code, bool) and code >= 400
-            return Reply(code if ok else 500, chunk)  # failed on the way
-        if isinstance(chunk, dict):
-            whole.update({k: chunk[k] for k in ("model", "usage") if chunk.get(k)})
-            for choice in chunk.get("choices") or ():
-                if not isinstance(choice, dict):
-                    continue
-                finish = choice.get("finish_reason") or finish
-                delta = d if isinstance(d := choice.get("delta"), dict) else {}
-                for key, into in (("content", content), ("refusal", refusal),
-                                  ("reasoning_content", None)):  # fmt: skip
-                    if isinstance(piece := delta.get(key), str) and piece:
-                        wrote = True
-                        if into is not None:  # the thinking isn't kept
-                            into.append(piece)
-        now = clock()
-        if wrote:
-            since = now
-        elif now - since > wait:
-            raise TimeoutError
-    else:
-        if finish is None:
-            raise ConnectionError("the answer stopped before it was finished")
+    finish, sent, thought = None, since, 0
+    try:
+        for raw in lines:
+            line, wrote = raw.strip(), False
+            data = line[5:].strip() if line.startswith(b"data:") else b""
+            if data == b"[DONE]":
+                break
+            chunk = _json(data) if data else None
+            if isinstance(chunk, dict) and chunk.get("error"):
+                code = chunk["error"].get("code") if isinstance(chunk["error"], dict) else None
+                ok = isinstance(code, int) and not isinstance(code, bool) and code >= 400
+                return Reply(code if ok else 500, chunk)  # failed on the way
+            if isinstance(chunk, dict):
+                whole.update({k: chunk[k] for k in ("model", "usage") if chunk.get(k)})
+                for choice in chunk.get("choices") or ():
+                    if not isinstance(choice, dict):
+                        continue
+                    finish = choice.get("finish_reason") or finish
+                    delta = d if isinstance(d := choice.get("delta"), dict) else {}
+                    for key, into in (("content", content), ("refusal", refusal),
+                                      ("reasoning_content", None)):  # fmt: skip
+                        if isinstance(piece := delta.get(key), str) and piece:
+                            wrote = True
+                            if into is None:  # the thinking isn't kept
+                                thought += 1
+                            else:
+                                into.append(piece)
+            now = clock()
+            if wrote:
+                since = now
+            elif now - since > wait:
+                raise TimeoutError
+        else:
+            if finish is None:
+                raise ConnectionError("the answer stopped before it was finished")
+    except TimeoutError as e:
+        if not (thought or content):
+            raise Stalled("Nothing of an answer came: the server may have been busy with "
+                          "other requests, or still reading the material.") from e
+        written = "".join(content)
+        raise Stalled(f"It wrote {_plural(thought, 'piece')} of thinking and "
+                      f"{len(written)} characters of its answer, the last "
+                      f"{since - sent:.0f} s after the request was sent, then nothing."
+                      + (f" Its answer so far:\n{_long(written)}" if written else "")) from e
     return Reply(200, {**whole, "choices": [{"finish_reason": finish, "message": {
         "content": "".join(content), "refusal": "".join(refusal) or None}}]})  # fmt: skip
+
+
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}{'' if n == 1 else 's'}"
 
 
 def _json(raw: bytes) -> Any:
@@ -465,20 +552,21 @@ class Ollama:
             "options": {"num_ctx": self.context, "temperature": 0},  # hence FIXED
         })  # fmt: skip
         data = reply.data if isinstance(reply.data, dict) else {}
+        said = _said(reply) if reply.status != 200 else None
         if reply.status == 404:
             raise AiError(f"Ollama has no model {self.model}: pull it with "
-                          f"`ollama pull {self.model}`.")  # fmt: skip
+                          f"`ollama pull {self.model}`.", detail=said)  # fmt: skip
         if reply.status == 400:
             raise AiError(f"Ollama: {_error_text(data) or 'bad request'} (SCENTRY_AI_CONTEXT "
-                          "sets the context size).")  # fmt: skip
+                          "sets the context size).", detail=said)  # fmt: skip
         if reply.status == 503:
-            raise Retry("Ollama is busy")
+            raise Retry("Ollama is busy", detail=said)
         if reply.status != 200:
-            raise AiError(f"Ollama: {_error_text(data) or f'HTTP {reply.status}'}")
+            raise AiError(f"Ollama: {_error_text(data) or f'HTTP {reply.status}'}", detail=said)
+        content = (data.get("message") or {}).get("content", "")
         if data.get("done_reason") == "length":
             raise AiError("The answer was cut off: the model ran out of context "
-                          "(SCENTRY_AI_CONTEXT).")  # fmt: skip
-        content = (data.get("message") or {}).get("content", "")
+                          "(SCENTRY_AI_CONTEXT).", detail=_wrote(content))  # fmt: skip
         return Answer(parse(content, schema), data.get("model") or self.model,
                       data.get("prompt_eval_count") or 0, data.get("eval_count") or 0)  # fmt: skip
 
@@ -531,24 +619,27 @@ class OpenAICompatible:
         data = reply.data if isinstance(reply.data, dict) else {}
         said = _error_text(reply.data)
         why = f"{said} (HTTP {reply.status})" if said else f"HTTP {reply.status}"
+        detail = _said(reply) if reply.status != 200 else None
         if reply.status in (401, 403):
-            raise AiError(f"The server refused the API key ({self.key_var}).")
+            raise AiError(f"The server refused the API key ({self.key_var}).", detail=detail)
         if reply.status == 429 and (quota := _quota(reply.data)):
             name, daily = quota
             # Asked again every so often, a daily quota would only be refused (and
             # counted) again until it is renewed.
             raise Retry(f"Quota used up: {name} (HTTP 429)", reached=self.counted,
-                        until=google_day_end(utcnow()) if daily else None)  # fmt: skip
+                        until=google_day_end(utcnow()) if daily else None,
+                        detail=detail)  # fmt: skip
         if reply.status == 429 or reply.status >= 500:
-            raise Retry(why, reached=self.counted)
+            raise Retry(why, reached=self.counted, detail=detail)
         if reply.status != 200:
-            raise AiError(why)
+            raise AiError(why, detail=detail)
         choice = (data.get("choices") or [{}])[0]
         message = choice.get("message") or {}
         if message.get("refusal") or choice.get("finish_reason") == "content_filter":
-            raise AiError(f"{self.model} declined to answer.")
+            raise AiError(f"{self.model} declined to answer.",
+                          detail=_long(str(message.get("refusal") or "content_filter")))
         if choice.get("finish_reason") == "length":
-            raise AiError("The answer was cut off.")
+            raise AiError("The answer was cut off.", detail=_wrote(message.get("content")))
         usage = data.get("usage") or {}
         result = parse(message.get("content") or "", schema)
         return Answer(result, data.get("model") or self.model, usage.get("prompt_tokens") or 0,
@@ -617,7 +708,8 @@ class LlamaCpp(OpenAICompatible):
     def _answer(self, reply: Reply, schema: dict) -> Answer:
         said = _error_text(reply.data)
         if reply.status == 400 and "context" in said.lower():
-            raise AiError(f"llama-server: {said} (its -c option sets the context size).")
+            raise AiError(f"llama-server: {said} (its -c option sets the context size).",
+                          detail=_said(reply))  # fmt: skip
         if reply.status == 503 and "loading" in said.lower():
             raise Retry("llama-server is loading its model")
         return super()._answer(reply, schema)

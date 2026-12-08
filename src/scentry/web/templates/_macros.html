@@ -188,10 +188,13 @@
   <p class="muted small">Written by {{ note.model }} {{ when(note.finished_at) }}, asked by {{ note.requested_by or "–" }}, from what the scanners recorded, which includes text from the scanned code. It can be wrong.</p>
 </div>
 {% elif note and note.status in ("queued", "running") %}
+{#- The log has the whole of what the server said; a request shows a line of it. -#}
+{% set in_log = "/log?" ~ {"service": "ai", "q": note.kind ~ " " ~ note.subject_id}|urlencode ~ "#log" %}
 <p class="small ai"><span class="pill accent">{{ icon("spark", 14) }} {{ name }}</span>
-  {% if not set_up %}Asked {{ when(note.requested_at) }}, but this model is no longer set up: ask another.{% elif note.status == "running" %}Answering…{% if note.tries %} (try {{ note.tries + 1 }}){% endif %}{% elif note.tries %}Waiting to try again{% if wait %} at {{ when(wait) }}{% endif %}: {{ note.error }}. Tried {{ note.tries }} time{{ "s" if note.tries != 1 }}{% if not wait %}; the next try is in about a minute{% endif %}.{% elif limited %}Waiting: today's limit of requests is used up (until midnight UTC).{% elif wait %}Waiting: this model turned down the last request it was sent, and is asked again at {{ when(wait) }}.{% else %}Asked {{ when(note.requested_at) }}; the answer appears here.{% endif %}</p>
+  {% if not set_up %}Asked {{ when(note.requested_at) }}, but this model is no longer set up: ask another.{% elif note.status == "running" %}Answering…{% if note.tries %} (try {{ note.tries + 1 }}){% endif %}{% elif note.tries %}Waiting to try again{% if wait %} at {{ when(wait) }}{% endif %}: {{ note.error }}. Tried {{ note.tries }} time{{ "s" if note.tries != 1 }}{% if not wait %}; the next try is in about a minute{% endif %}. <a href="{{ in_log }}">Details in the log</a>{% elif limited %}Waiting: today's limit of requests is used up (until midnight UTC).{% elif wait %}Waiting: this model turned down the last request it was sent, and is asked again at {{ when(wait) }}.{% else %}Asked {{ when(note.requested_at) }}; the answer appears here.{% endif %}</p>
 {% elif note and note.status == "error" %}
-<p class="small error-text">{{ name }} couldn't answer: {{ note.error }}</p>
+{% set in_log = "/log?" ~ {"service": "ai", "q": note.kind ~ " " ~ note.subject_id}|urlencode ~ "#log" %}
+<p class="small error-text">{{ name }} couldn't answer: {{ note.error }} <a href="{{ in_log }}">Details in the log</a></p>
 {% endif %}
 {%- endmacro %}
 
