@@ -88,6 +88,11 @@ and set only `SCENTRY_AI_PROVIDER=llamacpp`. Then:
   checked before sending.
 - **Loading**: while llama-server loads its model, requests wait and are sent again
   later, as for a model that's busy.
+- **Time**: its answers are streamed, so `SCENTRY_AI_TIMEOUT` (600 s) is how long the
+  model may go without writing anything, of its answer or its thinking, not how long
+  the whole answer may take. A long one isn't cut off while it's being written; a
+  model that stops writing is given up. Until it starts, waiting for a free slot and
+  reading the material count against the 600 s.
 
 ## More than one model
 
@@ -197,7 +202,7 @@ A finding's explanation is usually a couple of thousand tokens; a scan's review 
 findings, more (on Ollama, a long review may need a bigger `SCENTRY_AI_CONTEXT`; on
 llama.cpp, a bigger `-c`). A local
 model on a CPU can take minutes: `SCENTRY_AI_TIMEOUT` (600 s) is how long one answer
-may take.
+may take (on llama.cpp, how long the model may go without writing anything).
 
 ## Text planted in scanned code
 

@@ -3,11 +3,14 @@ Faked here; test_ollama_for_real asks a real Ollama when SCENTRY_TEST_OLLAMA nam
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import json
 import os
 import socket
 import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 from fastapi.testclient import TestClient
@@ -41,8 +44,9 @@ class FakeHttp:
     def __init__(self, *replies):
         self.replies, self.calls = list(replies), []
 
-    def __call__(self, method, url, body=None, headers=None, timeout=None):
-        self.calls.append({"method": method, "url": url, "body": body, "headers": headers})
+    def __call__(self, method, url, body=None, headers=None, timeout=None, stream=False):
+        self.calls.append({"method": method, "url": url, "body": body, "headers": headers,
+                           "stream": stream})  # fmt: skip
         reply = self.replies.pop(0)
         if isinstance(reply, Exception):
             raise reply
@@ -185,6 +189,7 @@ def test_openai_compatible():
     fmt = sent["body"]["response_format"]
     assert fmt["type"] == "json_schema" and fmt["json_schema"]["schema"] == ai.FINDING_SCHEMA
     assert fmt["json_schema"]["strict"] is True and "tools" not in sent["body"]
+    assert not sent["stream"] and "stream" not in sent["body"]  # a hosted API answers whole
 
     def ask(*replies):
         return OpenAICompatible("http://lm/v1", "gpt-x", "", FakeHttp(*replies)).ask(
@@ -282,7 +287,9 @@ def test_llamacpp_refuses_what_wont_fit_counting_with_its_tokenizer():
                                               "http://l:8080/v1/chat/completions"]  # fmt: skip
     sent = http.calls[1]["body"]
     assert sent["response_format"]["json_schema"]["schema"] == ai.FINDING_SCHEMA
-    assert set(sent) == {"model", "messages", "response_format"}  # sampling: the server's
+    # Sampling: the server's. Streamed, so a long answer isn't cut off by the timeout.
+    assert set(sent) == {"model", "messages", "response_format", "stream", "stream_options"}
+    assert sent["stream"] is True and http.calls[1]["stream"] is True
 
     big = "x" * 30000  # guessed at 10000 tokens: with room for the answer, over 16384
     tokens = Reply(200, {"tokens": list(range(6000))})
@@ -369,6 +376,143 @@ def test_http_unreachable_is_retried_and_silence_is_an_error():
         for conn, _ in accepted:
             conn.close()
         server.close()
+
+
+def event(delta=None, finish=None, **more):
+    """One line of a streamed chat completion, as llama-server sends it."""
+    choices = [] if delta is None and finish is None else \
+        [{"index": 0, "delta": delta or {}, "finish_reason": finish}]  # fmt: skip
+    return b"data: " + json.dumps({"object": "chat.completion.chunk", "model": "qwen4",
+                                   "choices": choices, **more}).encode() + b"\n"  # fmt: skip
+
+
+WRITTEN = json.dumps(ANSWER)
+STREAM = [event({"role": "assistant", "content": None}), b"\n",
+          event({"reasoning_content": "The input "}), b"\n",
+          event({"reasoning_content": "reaches os.system."}), b"\n",
+          b": ping\n", b"\n",
+          *[event({"content": WRITTEN[i:i + 20]}) for i in range(0, len(WRITTEN), 20)],
+          event({}, finish="stop"), b"\n",
+          event(usage={"prompt_tokens": 700, "completion_tokens": 60}), b"\n",
+          b"data: [DONE]\n", b"\n"]  # fmt: skip
+
+
+def clock(*times):
+    return iter(times).__next__
+
+
+def test_a_streamed_answer_is_put_together():
+    reply = ai_providers._streamed(STREAM, 600, 0.0, clock=lambda: 1.0)
+    assert reply == Reply(200, {"model": "qwen4",
+                                "usage": {"prompt_tokens": 700, "completion_tokens": 60},
+                                "choices": [{"finish_reason": "stop", "message": {
+                                    "content": WRITTEN, "refusal": None}}]})  # fmt: skip
+    answer = LlamaCpp("http://l", "local", "", FakeHttp(llama_props(), reply)).ask(
+        "s", "t", ai.FINDING_SCHEMA)  # fmt: skip
+    assert (answer.result, answer.model) == (ANSWER, "qwen4")
+    assert (answer.input_tokens, answer.output_tokens) == (700, 60)
+    # A server that sends no [DONE] has still finished.
+    assert ai_providers._streamed(STREAM[:-2], 600, 0.0, clock=lambda: 1.0) == reply
+
+
+def test_a_model_is_given_up_only_when_it_stops_writing():
+    def stream(lines, *times):
+        return ai_providers._streamed(lines, 600, 0.0, clock=clock(*times))
+
+    # Thinking for 50 minutes, a piece every 8: well over the timeout, and never cut off.
+    thinking = [event({"reasoning_content": "Hmm. "}) for _ in range(6)]
+    end = [event({"content": WRITTEN}), event({}, finish="stop")]
+    reply = stream(thinking + end, 480, 960, 1440, 1920, 2400, 2880, 2900, 2901)
+    assert json.loads(reply.data["choices"][0]["message"]["content"]) == ANSWER
+    # The server's pings keep the connection open, but aren't the model writing.
+    ping = b": ping\n"
+    with pytest.raises(TimeoutError):
+        stream([event({"reasoning_content": "Hmm. "}), ping, ping, ping] + end,
+               100, 400, 690, 701)
+    with pytest.raises(TimeoutError):  # waiting for a slot, or reading the material
+        stream([ping, ping, ping] + end, 300, 590, 610)
+    # Ended without finishing: the connection dropped.
+    with pytest.raises(ConnectionError):
+        stream([event({"content": "{"})], 1)
+    # Failed on the way: as if it had failed at once.
+    failed = b'data: {"error": {"code": 500, "message": "boom", "type": "server_error"}}\n'
+    reply = stream([event({"reasoning_content": "Hmm. "}), failed], 1, 2)
+    assert reply == Reply(500, {"error": {"code": 500, "message": "boom",
+                                          "type": "server_error"}})  # fmt: skip
+    too_long = (b'data: {"error": {"code": 400, "type": "exceed_context_size_error", '
+                b'"message": "the request exceeds the available context size"}}\n')
+    reply = stream([too_long], 1)
+    with pytest.raises(AiError, match="exceeds the available context size.*-c option"):
+        LlamaCpp("http://l", "local", "", FakeHttp(llama_props(), reply)).ask(
+            "s", "t", ai.FINDING_SCHEMA)  # fmt: skip
+
+
+@contextlib.contextmanager
+def server(respond):
+    """A local HTTP server; respond(handler) answers each POST."""
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            try:
+                respond(self)
+            except OSError:  # the client gave up
+                self.close_connection = True
+
+        def log_message(self, *args):
+            pass
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{httpd.server_address[1]}"
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def send_events(handler, lines, pause=0.0, end=True):
+    handler.send_response(200)
+    handler.send_header("Content-Type", "text/event-stream")
+    handler.send_header("Transfer-Encoding", "chunked")
+    handler.end_headers()
+    for line in lines:
+        time.sleep(pause)
+        handler.wfile.write(b"%x\r\n%s\r\n" % (len(line), line))
+        handler.wfile.flush()
+    if end:
+        handler.wfile.write(b"0\r\n\r\n")
+    else:  # dropped mid-answer
+        handler.close_connection = True
+
+
+def test_http_reads_a_streamed_answer():
+    def respond(handler):
+        if handler.path == "/whole":  # a server that doesn't stream
+            body = json.dumps({"choices": []}).encode()
+            handler.send_response(200)
+            handler.send_header("Content-Type", "application/json")
+            handler.send_header("Content-Length", str(len(body)))
+            handler.end_headers()
+            handler.wfile.write(body)
+        elif handler.path == "/pings":
+            send_events(handler, [event({"reasoning_content": "Hmm. "})] + [b": ping\n"] * 10,
+                        pause=0.2)  # fmt: skip
+        elif handler.path == "/dropped":
+            send_events(handler, [event({"content": "{"})], end=False)
+        else:
+            send_events(handler, STREAM)
+
+    with server(respond) as url:
+        reply = Http(5)("POST", f"{url}/v1/chat/completions", {"stream": True}, stream=True)
+        assert reply.data["choices"][0]["message"]["content"] == WRITTEN
+        assert Http(5)("POST", f"{url}/whole", {}, stream=True) == Reply(200, {"choices": []})
+        with pytest.raises(AiError, match=r"^The model wrote nothing for 1 s \(SCENTRY_AI"):
+            Http(1)("POST", f"{url}/pings", {}, stream=True)
+        with pytest.raises(Retry):
+            Http(5)("POST", f"{url}/dropped", {}, stream=True)
 
 
 def test_a_slow_model_is_not_taken_for_an_interrupted_one(tmp_path):

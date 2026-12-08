@@ -10,10 +10,12 @@ from __future__ import annotations
 import datetime
 import json
 import re
+import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from http.client import HTTPException
 from typing import Any, Protocol
 from urllib.parse import urlsplit
 
@@ -264,33 +266,87 @@ class Reply:
 
 class Http:
     """One JSON request at a time, with the standard library. Unreachable -> Retry; no
-    answer in time -> AiError (sending it again would only wait as long again)."""
+    answer in time -> AiError (sending it again would only wait as long again).
+
+    With stream=True, a chat completion the server streams is put together (_streamed),
+    and the timeout counts the time the model writes nothing, not the whole answer's."""
 
     def __init__(self, timeout: int):
         self.timeout = timeout
 
     def __call__(self, method: str, url: str, body: dict | None = None,
-                 headers: dict[str, str] | None = None,
-                 timeout: int | None = None) -> Reply:  # fmt: skip
+                 headers: dict[str, str] | None = None, timeout: int | None = None,
+                 stream: bool = False) -> Reply:  # fmt: skip
         data = json.dumps(body).encode() if body is not None else None
         # make() allows http(s) addresses only.
         req = urllib.request.Request(url, data=data, method=method,  # noqa: S310
                                      headers={"Content-Type": "application/json",
                                               **(headers or {})})  # fmt: skip
         wait = self.timeout if timeout is None else timeout
+        sent = time.monotonic()
         try:
             with urllib.request.urlopen(req, timeout=wait) as res:  # noqa: S310
+                if stream and res.headers.get_content_type() == "text/event-stream":
+                    return _streamed(res, wait, sent)
                 return Reply(res.status, _json(res.read()))
         except urllib.error.HTTPError as e:
             return Reply(e.code, _json(e.read()))
         except TimeoutError as e:
-            raise AiError(f"No answer within {wait} s (SCENTRY_AI_TIMEOUT).") from e
+            said = f"The model wrote nothing for {wait} s" if stream else \
+                f"No answer within {wait} s"  # fmt: skip
+            raise AiError(f"{said} (SCENTRY_AI_TIMEOUT).") from e
         except urllib.error.URLError as e:
             if isinstance(e.reason, TimeoutError):
                 raise Retry(f"{urlsplit(url).netloc} didn't respond") from e
             raise Retry(f"Can't reach {urlsplit(url).netloc}: {_cut(e.reason, 200)}") from e
-        except OSError as e:  # a connection dropped mid-answer
+        except (OSError, HTTPException) as e:  # a connection dropped mid-answer
             raise Retry(f"{urlsplit(url).netloc}: {_cut(e, 200)}") from e
+
+
+def _streamed(lines: Iterable[bytes], wait: float, since: float,
+              clock: Callable[[], float] = time.monotonic) -> Reply:  # fmt: skip
+    """A chat completion streamed as server-sent events ("data: {chunk}" lines, then
+    "data: [DONE]"), put together as the one it would have sent whole. Each piece of the
+    answer, or of the model's thinking, restarts the clock (from `since`, when the request
+    was sent); what else the server sends doesn't, as llama-server's pings every 30 s, so
+    a model that stops writing is given up after `wait` seconds (TimeoutError)."""
+    whole: dict[str, Any] = {}
+    content: list[str] = []
+    refusal: list[str] = []
+    finish = None
+    for raw in lines:
+        line, wrote = raw.strip(), False
+        data = line[5:].strip() if line.startswith(b"data:") else b""
+        if data == b"[DONE]":
+            break
+        chunk = _json(data) if data else None
+        if isinstance(chunk, dict) and chunk.get("error"):
+            code = chunk["error"].get("code") if isinstance(chunk["error"], dict) else None
+            ok = isinstance(code, int) and not isinstance(code, bool) and code >= 400
+            return Reply(code if ok else 500, chunk)  # failed on the way
+        if isinstance(chunk, dict):
+            whole.update({k: chunk[k] for k in ("model", "usage") if chunk.get(k)})
+            for choice in chunk.get("choices") or ():
+                if not isinstance(choice, dict):
+                    continue
+                finish = choice.get("finish_reason") or finish
+                delta = d if isinstance(d := choice.get("delta"), dict) else {}
+                for key, into in (("content", content), ("refusal", refusal),
+                                  ("reasoning_content", None)):  # fmt: skip
+                    if isinstance(piece := delta.get(key), str) and piece:
+                        wrote = True
+                        if into is not None:  # the thinking isn't kept
+                            into.append(piece)
+        now = clock()
+        if wrote:
+            since = now
+        elif now - since > wait:
+            raise TimeoutError
+    else:
+        if finish is None:
+            raise ConnectionError("the answer stopped before it was finished")
+    return Reply(200, {**whole, "choices": [{"finish_reason": finish, "message": {
+        "content": "".join(content), "refusal": "".join(refusal) or None}}]})  # fmt: skip
 
 
 def _json(raw: bytes) -> Any:
@@ -433,6 +489,7 @@ class Ollama:
 class OpenAICompatible:
     name = "openai"
     counted = True  # a request it turns down counts: a hosted API may count it too
+    stream = False  # a hosted API answers in good time
 
     def __init__(self, url: str, model: str, key: str, http: Callable[..., Reply],
                  key_var: str = "SCENTRY_AI_API_KEY"):  # fmt: skip
@@ -456,14 +513,18 @@ class OpenAICompatible:
         return None  # not every server lists its models: the first request will tell
 
     def ask(self, system: str, text: str, schema: dict) -> Answer:
-        reply = self.http("POST", f"{self.url}/chat/completions", {
+        body = {
             "model": self.model,
             "messages": [{"role": "system", "content": system},
                          {"role": "user", "content": text}],
             "response_format": {"type": "json_schema",
                                 "json_schema": {"name": "answer", "strict": True,
                                                 "schema": schema}},
-        }, headers=self.headers)  # fmt: skip
+        }  # fmt: skip
+        if self.stream:
+            body |= {"stream": True, "stream_options": {"include_usage": True}}
+        reply = self.http("POST", f"{self.url}/chat/completions", body, headers=self.headers,
+                          stream=self.stream)  # fmt: skip
         return self._answer(reply, schema)
 
     def _answer(self, reply: Reply, schema: dict) -> Answer:
@@ -505,10 +566,14 @@ class LlamaCpp(OpenAICompatible):
     /props gives the context a request gets (-c, shared among the server's slots), so that
     material that doesn't fit is refused here, counted by the model's own tokenizer, never
     cut; and /v1/models names the model, so none needs setting. Sampling (--temp, --top-k,
-    --min-p...) is left to the options llama-server is started with."""
+    --min-p...) is left to the options llama-server is started with.
+
+    Its answers are streamed: a thinking model on a slow machine can take longer than
+    SCENTRY_AI_TIMEOUT to finish one, so the timeout counts the time it writes nothing."""
 
     name = "llamacpp"
     counted = False  # your own server keeps no quota
+    stream = True
 
     def __init__(self, url: str, model: str, key: str, http: Callable[..., Reply],
                  key_var: str = "SCENTRY_AI_API_KEY",

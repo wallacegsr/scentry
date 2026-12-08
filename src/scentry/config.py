@@ -115,7 +115,9 @@ class Settings(BaseSettings):
     ai_base_url: str = ""
     ai_api_key: str = ""  # openai, llamacpp: the server's key, if it wants one
     ai_context: int = 32768  # ollama: the context size (tokens) to load the model with
-    ai_timeout: int = 600  # seconds to wait for one answer
+    # Seconds to wait for one answer; llamacpp, whose answers are streamed: for the model
+    # to write the next piece of it (or of its thinking).
+    ai_timeout: int = 600
     # Requests per day (UTC), 0 for no limit; further requests wait for the next day. One
     # a hosted API turns down (overloaded, over a quota) counts too, as the API may count
     # it; one that can't reach it doesn't.
