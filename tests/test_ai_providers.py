@@ -175,6 +175,28 @@ def test_ollama_setup_check():
     assert "doesn't look like Ollama" in not_ollama.check()
 
 
+def test_a_server_without_schema_formats_is_asked_for_a_json_object(monkeypatch):
+    """DeepSeek turns down a JSON schema as the answer's format: it is asked for a JSON
+    object instead, with the schema in the prompt, and not offered the schema again."""
+    monkeypatch.setattr(ai_providers, "NO_SCHEMA_FORMAT", set())
+    no = Reply(400, {"error": {"message": "This response_format type is unavailable now",
+                               "type": "invalid_request_error"}})  # fmt: skip
+    answer = json.dumps(ANSWER)
+    http = FakeHttp(no, openai_ok(answer), openai_ok(answer))
+    for _ in range(2):
+        p = OpenAICompatible("https://api.deepseek.com/v1", "deepseek-x", "k", http)
+        assert p.ask("system", "text", ai.FINDING_SCHEMA).result == ANSWER
+    first, second, third = (c["body"] for c in http.calls)
+    assert first["response_format"]["type"] == "json_schema"
+    assert second["response_format"] == {"type": "json_object"} == third["response_format"]
+    assert json.dumps(ai.FINDING_SCHEMA, separators=(",", ":")) in second["messages"][0][
+        "content"] and second["messages"][0]["content"].startswith("system")  # fmt: skip
+    # Any other refusal is an error, as before.
+    with pytest.raises(AiError, match="bad model"):
+        OpenAICompatible("http://lm/v1", "x", "", FakeHttp(Reply(400, {"error": {
+            "message": "bad model"}}))).ask("s", "t", ai.FINDING_SCHEMA)  # fmt: skip
+
+
 def test_openai_compatible():
     fenced = '```json\n{"summary": "User input reaches a shell.", "real": "likely", ' \
              '"reason": "It goes to os.system.", "fix": "Use a list.", ' \

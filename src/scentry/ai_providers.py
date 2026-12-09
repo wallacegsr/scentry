@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import logging
 import re
 import time
 import urllib.error
@@ -23,6 +24,8 @@ import anthropic
 
 from scentry.config import Settings
 from scentry.models import utcnow
+
+log = logging.getLogger(__name__)
 
 PROVIDERS = {"anthropic": "Anthropic", "ollama": "Ollama", "llamacpp": "llama.cpp",
              "openai": "OpenAI-compatible"}  # fmt: skip
@@ -574,6 +577,12 @@ class Ollama:
 # --- OpenAI-compatible chat completions -------------------------------------------------
 
 
+# Servers that turned down a JSON schema as the answer's format (DeepSeek's), for as long
+# as this process runs: they are asked for a JSON object instead, with the schema in the
+# prompt. The answer is checked against the schema either way (parse).
+NO_SCHEMA_FORMAT: set[str] = set()
+
+
 class OpenAICompatible:
     name = "openai"
     counted = True  # a request it turns down counts: a hosted API may count it too
@@ -601,19 +610,29 @@ class OpenAICompatible:
         return None  # not every server lists its models: the first request will tell
 
     def ask(self, system: str, text: str, schema: dict) -> Answer:
+        if self.url not in NO_SCHEMA_FORMAT:
+            reply = self._post(system, text, {"type": "json_schema", "json_schema": {
+                "name": "answer", "strict": True, "schema": schema}})  # fmt: skip
+            if not _no_schema_format(reply):
+                return self._answer(reply, schema)
+            NO_SCHEMA_FORMAT.add(self.url)
+            log.info("%s doesn't take a JSON schema as the answer's format: asking it for "
+                     "a JSON object instead", self.url)  # fmt: skip
+        system += ("\n\nAnswer with one JSON object, and nothing else, that follows this "
+                   f"JSON schema:\n{json.dumps(schema, separators=(',', ':'))}")
+        return self._answer(self._post(system, text, {"type": "json_object"}), schema)
+
+    def _post(self, system: str, text: str, answer_format: dict) -> Reply:
         body = {
             "model": self.model,
             "messages": [{"role": "system", "content": system},
                          {"role": "user", "content": text}],
-            "response_format": {"type": "json_schema",
-                                "json_schema": {"name": "answer", "strict": True,
-                                                "schema": schema}},
+            "response_format": answer_format,
         }  # fmt: skip
         if self.stream:
             body |= {"stream": True, "stream_options": {"include_usage": True}}
-        reply = self.http("POST", f"{self.url}/chat/completions", body, headers=self.headers,
-                          stream=self.stream)  # fmt: skip
-        return self._answer(reply, schema)
+        return self.http("POST", f"{self.url}/chat/completions", body, headers=self.headers,
+                         stream=self.stream)  # fmt: skip
 
     def _answer(self, reply: Reply, schema: dict) -> Answer:
         data = reply.data if isinstance(reply.data, dict) else {}
@@ -644,6 +663,15 @@ class OpenAICompatible:
         result = parse(message.get("content") or "", schema)
         return Answer(result, data.get("model") or self.model, usage.get("prompt_tokens") or 0,
                       usage.get("completion_tokens") or 0)  # fmt: skip
+
+
+def _no_schema_format(reply: Reply) -> bool:
+    """Whether a server turned a request down for its JSON-schema answer format."""
+    if reply.status not in (400, 422):
+        return False
+    said = (_error_text(reply.data) or reply.text or "").lower()
+    # DeepSeek: "This response_format type is unavailable now".
+    return "json_schema" in said or "response_format" in said
 
 
 # --- llama.cpp's server -----------------------------------------------------------------
