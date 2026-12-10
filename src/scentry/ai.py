@@ -75,6 +75,39 @@ BLANKED_NOTE = ("A secret's value is never shown: its evidence is the line it is
                "and the kind of characters in it, and \"looks like a placeholder\" when "
                "the value reads like one.")
 
+# GitHub Actions used by tag, not by commit: whoever can move the tag runs code in the job.
+UNPINNED_RULES = {
+    "zizmor/unpinned-uses",
+    "yaml.github-actions.security.github-actions-mutable-action-tag."
+    "github-actions-mutable-action-tag",
+}  # fmt: skip
+_ACTION = re.compile(r"([A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+)@([A-Za-z0-9_.-]+)")
+# An action that signs, publishes or logs in to a cloud: its job holds the keys to them.
+_KEYS = re.compile(r"sign|login|credential|publish|release|deploy|attest|notari|secret|"
+                   r"token|auth|key|upload-to|pypi|npm|docker|ghcr|registry", re.IGNORECASE)
+MAX_KEY_ACTIONS = 12
+
+
+def key_actions(found: list[Finding]) -> list[str]:
+    """The unpinned actions, among these findings, that sign, publish or log in."""
+    names = []
+    for f in found:
+        if f.rule_id in UNPINNED_RULES and f.status == "open":
+            for name, ref in _ACTION.findall(sarif.unmarked(f.evidence or "")):
+                if _KEYS.search(name) and (n := f"{name}@{ref}") not in names:
+                    names.append(n)
+    return names[:MAX_KEY_ACTIONS]
+
+
+def unpinned_note(actions: list[str]) -> str:
+    return ("Unpinned actions that sign, publish or log in to a cloud: "
+            + ", ".join(actions) + ". These matter most of all the unpinned actions: whoever "
+            "can move one of their tags runs code in the job that holds the signing key, "
+            "the cloud login or the publishing token, and can sign or ship a release users "
+            "will trust. Name them. Never call unpinned actions noise while any is listed, "
+            "even where the other ones are the platform's own (actions/...).")
+
+
 SYSTEM = """\
 You help the person running Scentry, a self-hosted security scanner, understand its \
 results. They scan their own code, and Home Assistant integrations and cards (from the \
@@ -345,6 +378,8 @@ def finding_prompt(session: Session, f: Finding) -> tuple[str, dict]:
         material.append("Another finding already reports the same vulnerability.")
     if f.scanner == "gitleaks" and f.evidence:
         material.append(BLANKED_NOTE)
+    if actions := key_actions([f]):
+        material.append(unpinned_note(actions))
     text = ("<material>\n" + "\n".join(material) + "\n</material>\n\n"
             + FINDING_ASK[kind(target)] + "\n" + FINDING_FIELDS)  # fmt: skip
     return text, FINDING_SCHEMA
@@ -574,6 +609,8 @@ def _by_rule(found: list[Finding], *, scored: bool) -> list[str]:
             + f"; {sum(off.values())} in all.")  # fmt: skip
     if any(f.scanner == "gitleaks" for f in found):
         lines.append(BLANKED_NOTE)
+    if actions := key_actions(open_):
+        lines.append(unpinned_note(actions))
     twins = sum(1 for f in open_ if f.same_as is not None)
     rules, packages = _entries(issues, by_rule)
     lines.append(f"Open findings: {len(open_)}, under {_plural(len(issues), 'rule')}"

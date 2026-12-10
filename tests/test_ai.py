@@ -775,3 +775,27 @@ def test_a_scan_review_lists_findings_by_rule(session):
             and "5 places, as false_positive: A favicon link." in text)  # fmt: skip
     assert "Scentry doesn't honour a repository's own ignore files" in text
     assert "docs/blog/**" in text
+
+
+def test_unpinned_signing_actions_are_named_as_mattering_most(session):
+    """An action used by tag in a job that signs, publishes or logs in to a cloud is named
+    to the model as what matters most of the unpinned ones, and never noise."""
+    f = owned_finding(session)
+    f.scanner, f.rule_id, f.evidence = "zizmor", "zizmor/unpinned-uses", "azure/login@v3"
+    session.commit()
+    text, _ = ai.finding_prompt(session, f)
+    assert "Unpinned actions that sign, publish or log in to a cloud: azure/login@v3." in text
+
+    def action(evidence, status="open"):
+        return Finding(scanner="zizmor", rule_id="zizmor/unpinned-uses", status=status,
+                       evidence=evidence)  # fmt: skip
+
+    found = [action("uses: actions/checkout@v5"), action("Swatinem/rust-cache@v2"),
+             action("uses: azure/artifact-signing-action@v2"), action("azure/login@v3"),
+             action("azure/login@v3"), action("softprops/action-gh-release@v2", "suppressed"),
+             Finding(scanner="semgrep", rule_id="other", status="open",
+                     evidence="docker/login-action@v3")]  # fmt: skip
+    assert ai.key_actions(found) == ["azure/artifact-signing-action@v2", "azure/login@v3"]
+    assert ai.key_actions(found[:2]) == []
+    f.evidence = "actions/checkout@v5"
+    assert "Unpinned actions" not in ai.finding_prompt(session, f)[0]
