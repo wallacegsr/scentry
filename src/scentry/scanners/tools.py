@@ -46,6 +46,7 @@ class Gitleaks(SarifScanner):
     severity_floor = "high"
 
     def prepare(self, doc: Any, ctx: ScanContext) -> None:
+        ctx.secrets |= leaks.values(doc)
         leaks.blank(doc, ctx.tree, ctx.settings.scanner_timeout)
 
     def run(self, ctx: ScanContext) -> ScannerRun:

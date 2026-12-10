@@ -10,7 +10,7 @@ from sqlalchemy import or_, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from scentry import acquire, findings, proc, readings, updates
+from scentry import acquire, findings, leaks, proc, readings, updates
 from scentry.config import Settings
 from scentry.models import Finding, Scan, Target, utcnow
 from scentry.scanners import ScanContext, Scanner, ScannerRun, execute, scanners_for
@@ -54,6 +54,8 @@ def run_scan(
         if retry_at is not None:
             raise _Deferred(retry_at)
 
+        leaks.scrub(runs, ctx.secrets)
+        ctx.secrets.clear()
         findings.reconcile(session, target, scan, runs)
         session.flush()
         scan.scanner_runs = [r.summary() for r in runs]

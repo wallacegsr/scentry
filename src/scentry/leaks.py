@@ -172,6 +172,50 @@ def blank(doc: dict, tree: Path | None, timeout: int) -> None:
         log.warning("secrets' lines not shown: %s", type(exc).__name__)
 
 
+def values(doc: Any) -> set[str]:
+    """The secrets in a Gitleaks report, before blank() takes them out of it."""
+    found = set()
+    runs = doc.get("runs") if isinstance(doc, dict) else None
+    for run in runs if isinstance(runs, list) else []:
+        results = run.get("results") if isinstance(run, dict) else None
+        for result in results if isinstance(results, list) else []:
+            region = _region(result)
+            snippet = region.get("snippet") if region else None
+            secret = snippet.get("text") if isinstance(snippet, dict) else None
+            if isinstance(secret, str) and secret.strip():
+                found.add(secret)
+    return found
+
+
+SCRUB_PIECE = 8  # a line of a secret shorter than this isn't blanked in other findings
+
+
+def scrub(runs: list[Any], secrets: set[str]) -> None:
+    """Blank the secrets Gitleaks found wherever another scanner's finding quotes one: a
+    hard-coded password Semgrep or Bandit flags too, in its excerpt or its message. A
+    finding's text goes to the AI's model, and on to any export. Its identity stays the
+    excerpt as it was (only ever hashed, never kept), so its suppression still holds."""
+    pieces = {p.strip().removesuffix("\r") for s in secrets for p in s.split("\n")}
+    needles = sorted((p for p in pieces if len(p) >= SCRUB_PIECE), key=len, reverse=True)
+    if not needles:
+        return
+    pattern = re.compile("|".join(map(re.escape, needles)))
+
+    def blanked(text: str) -> str:
+        return pattern.sub(lambda m: describe(m[0]), text)
+
+    for run in runs:
+        if run.name == "gitleaks":
+            continue
+        for f in run.findings:
+            if f.evidence and pattern.search(f.evidence):
+                if f.fingerprint_text is None:
+                    f.fingerprint_text = " ".join(sarif.unmarked(f.evidence).split())
+                f.evidence = blanked(f.evidence)
+            f.message = blanked(f.message) if f.message else f.message
+            f.title = blanked(f.title)
+
+
 def _show_lines(leaks: list[list], tree: Path | None, timeout: int) -> None:
     pieces = {p.removesuffix("\r") for _, secret, *_ in leaks for p in secret.split("\n")}
     needles = sorted((p for p in pieces if len(p) >= PIECE), key=len, reverse=True)

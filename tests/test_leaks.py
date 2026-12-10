@@ -170,3 +170,32 @@ def test_the_page_and_the_models_say_what_the_note_is(tmp_path):
         fid = f.id
     page = client.get(f"/findings/{fid}", auth=("admin", "pw")).text
     assert "The secret itself is never kept" in page
+
+
+def test_other_scanners_findings_never_quote_a_secret_gitleaks_found():
+    """Bandit flags a hard-coded password Gitleaks also found: its excerpt and message
+    lose the value (they go to the AI's model), and the finding keeps its identity."""
+    from scentry.scanners.base import ScannerRun
+
+    secret = "s3cr3t-Pa55w0rd-x9"  # a made-up value, not a real credential
+    doc = {"runs": [{"results": [{"locations": [{"physicalLocation": {
+        "artifactLocation": {"uri": "app.py"},
+        "region": {"startLine": 1, "snippet": {"text": secret}}}}]}]}]}  # fmt: skip
+    assert leaks.values(doc) == {secret}
+
+    def bandit():
+        return RawFinding(scanner="bandit", rule_id="B105", title="hardcoded_password_string",
+                          severity="low", file="app.py", line=1,
+                          message=f"Possible hardcoded password: '{secret}'",
+                          evidence=f'PASSWORD = "{secret}"')  # fmt: skip
+
+    before, found = bandit(), bandit()
+    runs = [ScannerRun("bandit", "ok", findings=[found]), ScannerRun("gitleaks", "ok")]
+    leaks.scrub(runs, {secret, "abc"})  # too short a value isn't looked for
+    assert secret not in found.evidence and secret not in found.message
+    assert found.evidence == 'PASSWORD = "[secret: 18 characters]"'
+    assert findings.fingerprint(found) == findings.fingerprint(before)
+    # Nothing to blank: nothing changes.
+    other = bandit()
+    leaks.scrub([ScannerRun("bandit", "ok", findings=[other])], set())
+    assert other.evidence == before.evidence and other.fingerprint_text is None

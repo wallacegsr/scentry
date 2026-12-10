@@ -68,6 +68,9 @@ class ScanContext:
     out_dir: Path
     tree: Path | None = None  # None when the scanner fetches the code itself
     shallow: str | None = None  # why only the latest commit was fetched, when it was
+    # The secrets Gitleaks found, for as long as the scan runs: blanked wherever another
+    # scanner's finding quotes one (leaks.scrub). Never stored.
+    secrets: set[str] = field(default_factory=set)
 
 
 class Scanner:
