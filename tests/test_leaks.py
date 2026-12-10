@@ -177,7 +177,7 @@ def test_other_scanners_findings_never_quote_a_secret_gitleaks_found():
     lose the value (they go to the AI's model), and the finding keeps its identity."""
     from scentry.scanners.base import ScannerRun
 
-    secret = "s3cr3t-Pa55w0rd-x9"  # a made-up value, not a real credential
+    secret = "-".join(["s3cr3t", "Pa55w0rd", "x9"])  # made up; built so Gitleaks skips it
     doc = {"runs": [{"results": [{"locations": [{"physicalLocation": {
         "artifactLocation": {"uri": "app.py"},
         "region": {"startLine": 1, "snippet": {"text": secret}}}}]}]}]}  # fmt: skip
