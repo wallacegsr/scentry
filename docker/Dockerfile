@@ -11,7 +11,7 @@
 # --- Python 3.14, for Barkley alone ------------------------------------------------------
 # The interpreter, its standard library (without pip) and libpython, which it finds next
 # to itself (../lib): copied into /usr/local beside 3.13, which shares no file with it.
-FROM python:3.14-slim-trixie@sha256:9aaa474097d094040649f2162a627c0049b408f52138d980916788d80f04802f AS python314
+FROM python:3.14-slim-trixie@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604 AS python314
 RUN rm -rf /usr/local/lib/python3.14/site-packages/pip \
       /usr/local/lib/python3.14/site-packages/pip-*.dist-info \
       /usr/local/lib/python3.14/ensurepip/_bundled \
@@ -22,7 +22,7 @@ RUN rm -rf /usr/local/lib/python3.14/site-packages/pip \
 # --- uv, checked against its sha256 -----------------------------------------------------
 # Also what docker/tools/lock.sh runs in (hence git: Barkley comes from its repository,
 # and Python 3.14 to lock it with).
-FROM python:3.13-slim-trixie@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90 AS uv
+FROM python:3.13-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 AS uv
 ARG TARGETARCH
 ARG UV_VERSION=0.13.7
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
@@ -44,7 +44,7 @@ RUN set -eu; \
 
 # --- the app itself, in a venv both images copy ----------------------------------------
 # Its dependencies come from uv.lock, each file checked against the hash recorded there.
-FROM python:3.13-slim-trixie@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90 AS app
+FROM python:3.13-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 AS app
 COPY --from=uv /usr/local/bin/uv /usr/local/bin/uv
 WORKDIR /src
 COPY pyproject.toml uv.lock README.md ./
@@ -57,7 +57,7 @@ ENV UV_PROJECT_ENVIRONMENT=/opt/scentry \
 RUN uv sync --frozen --no-dev --no-editable --python /usr/local/bin/python3
 
 # --- web -------------------------------------------------------------------------------
-FROM python:3.13-slim-trixie@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90 AS web
+FROM python:3.13-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 AS web
 # Without pip: nothing here runs it, and the urllib3 and msgpack copies inside it go stale.
 RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/* \
     && rm -rf /usr/local/bin/pip* /usr/local/lib/python3.13/site-packages/pip \
@@ -79,7 +79,7 @@ CMD ["scentry", "web"]
 # (Left: rardecode, whose fix gitleaks' archive library can't take yet. Archives are
 # only read with --max-archive-depth, which Scentry doesn't pass.)
 # Modules are checked against Go's checksum database (sum.golang.org) as they download.
-FROM --platform=$BUILDPLATFORM golang:1.27.4-trixie@sha256:f18c3d73a184fb0582828510722e723b63a93f7188d11dd223d9be6f6880e65d AS gitleaks
+FROM --platform=$BUILDPLATFORM golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28 AS gitleaks
 ARG TARGETOS
 ARG TARGETARCH
 ARG GITLEAKS_VERSION=8.30.1
@@ -94,7 +94,7 @@ RUN go get golang.org/x/crypto@v0.58.0 golang.org/x/text@v0.43.0 \
       -ldflags "-s -w -X=github.com/zricethezav/gitleaks/v8/version.Version=v${GITLEAKS_VERSION}" .
 
 # --- scanner tools, every version pinned -----------------------------------------------
-FROM python:3.13-slim-trixie@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90 AS tools
+FROM python:3.13-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 AS tools
 ARG TARGETARCH
 # Release binaries: bumping a version means updating its sha256 pair below. (gitleaks is
 # built in its own stage, above.)
@@ -139,7 +139,7 @@ COPY docker/tools /src/tools
 RUN python3 -I /src/tools/install.py /src/tools /opt/tools
 
 # --- runner ----------------------------------------------------------------------------
-FROM python:3.13-slim-trixie@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90 AS runner
+FROM python:3.13-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 AS runner
 RUN apt-get update && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends ca-certificates git \
     && rm -rf /var/lib/apt/lists/* \
