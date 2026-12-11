@@ -815,3 +815,16 @@ def test_unpinned_signing_actions_are_named_as_mattering_most(session):
     assert ai.key_actions(found[:2]) == []
     f.evidence = "actions/checkout@v5"
     assert "Unpinned actions" not in ai.finding_prompt(session, f)[0]
+
+
+def test_the_model_is_told_a_pin_is_no_defence_against_cache_poisoning(session):
+    """A cache-poisoning finding comes with what it depends on: who can write the cache
+    a release job restores, not whether the cache action is pinned."""
+    f = owned_finding(session)
+    assert ai.CACHE_NOTE not in ai.finding_prompt(session, f)[0]
+    f.scanner, f.rule_id = "zizmor", "zizmor/cache-poisoning"
+    f.evidence = "uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0"
+    session.commit()
+    assert ai.CACHE_NOTE in ai.finding_prompt(session, f)[0]
+    f.status = "suppressed"
+    assert ai.cache_note([f]) is None

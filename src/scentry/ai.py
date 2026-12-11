@@ -104,6 +104,21 @@ def unpinned_note(actions: list[str]) -> str:
             "even where the other ones are the platform's own (actions/...).")
 
 
+CACHE_RULES = {"zizmor/cache-poisoning"}
+CACHE_NOTE = ("Cache poisoning doesn't depend on whether the cache action is pinned to a "
+              "commit: a pinned action stores a poisoned cache just the same. It depends on "
+              "whether a less trusted run (a pull request from a fork, say) can write a "
+              "cache that a release or publishing job later restores. Don't give the pin as "
+              "a reason either way; say which of those the material shows, and what would "
+              "settle it if it doesn't.")
+
+
+def cache_note(found: list[Finding]) -> str | None:
+    """CACHE_NOTE, where an open cache-poisoning finding is among these."""
+    return CACHE_NOTE if any(f.rule_id in CACHE_RULES and f.status == "open"
+                             for f in found) else None  # fmt: skip
+
+
 SYSTEM = """\
 You help the person running Scentry, a self-hosted security scanner, understand its \
 results. They scan their own code, and Home Assistant integrations and cards (from the \
@@ -376,6 +391,8 @@ def finding_prompt(session: Session, f: Finding) -> tuple[str, dict]:
         material.append(BLANKED_NOTE)
     if actions := key_actions([f]):
         material.append(unpinned_note(actions))
+    if note := cache_note([f]):
+        material.append(note)
     text = ("<material>\n" + "\n".join(material) + "\n</material>\n\n"
             + FINDING_ASK[kind(target)] + "\n" + FINDING_FIELDS)  # fmt: skip
     return text, FINDING_SCHEMA
@@ -607,6 +624,8 @@ def _by_rule(found: list[Finding], *, scored: bool) -> list[str]:
         lines.append(BLANKED_NOTE)
     if actions := key_actions(open_):
         lines.append(unpinned_note(actions))
+    if note := cache_note(open_):
+        lines.append(note)
     twins = sum(1 for f in open_ if f.same_as is not None)
     rules, packages = _entries(issues, by_rule)
     lines.append(f"Open findings: {len(open_)}, under {_plural(len(issues), 'rule')}"
