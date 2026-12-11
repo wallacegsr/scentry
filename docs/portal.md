@@ -34,8 +34,10 @@ the server, as part of the address, so a sorted or filtered table can be bookmar
 **Add a target** is a button on the Mine, Others and Not installed lists; it, and the
 other forms (notifications, suppressing, removing), open in a pop-up. **Export**, in
 the header of the overview, each tab and each target, downloads what that page covers:
-JSON, findings as CSV (open, or all), and for a target SARIF too. Light and dark follow
-the system.
+JSON, findings as CSV (open, or all), and for a target SARIF too. A target's export can
+also be JSON with AI explanations: every model's explanation of each finding (`ai`) and
+review of each scan (`ai_reviews`), each with the model that wrote it. Light and dark
+follow the system.
 
 The lists of targets, and a target's findings, can be **Cards** or a **Table** (the
 switch above the list), sorted and searched the same way; the choice is kept in a cookie,
@@ -108,8 +110,8 @@ its code, it is [suggested for suppressing](ai.md#suggestions).
 
 **Share**, on a finding's page, writes it up as Markdown for a GitHub issue, a security
 advisory or a message: what was found, by which scanner and rule, a link to the line at
-the commit that was scanned, the code excerpt, and, if you choose, the AI explanation,
-marked as a model's. Copy it from the page or download it as a `.md` file. When the code
+the commit that was scanned, the code excerpt, and, if you choose, one model's AI
+explanation or every model's, each marked as a model's. Copy it from the page or download it as a `.md` file. When the code
 is on GitHub, **New issue** opens that repository's new-issue page with it filled in, for
 you to check and submit; Scentry sends nothing. For an integration or card, which is
 someone else's code, the page points to the repository's security page first: something

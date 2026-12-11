@@ -454,6 +454,22 @@ def test_the_portal_with_several_models(settings):
     assert "With Claude's</a>" in shared and "With gemini-3.8-flash's</a>" in shared
     assert "Gemini says harmless." in shared and "Claude says real." not in shared
     assert 'finding.md?explain=2"' in shared
+    # Every model's at once, each marked; and in the target's export, on request.
+    shared = client.get(f"/findings/{fid}/share?explain=all", auth=auth).text
+    assert "With all 2</a>" in shared and 'finding.md?explain=all"' in shared
+    assert "Gemini says harmless." in shared and "Claude says real." in shared
+    assert "Each explanation is marked" in shared
+    md = client.get(f"/findings/{fid}/finding.md?explain=all", auth=auth).text
+    assert md.count("#### Explanation by") == 2 and md.count("It can be wrong.") == 2
+    plain = client.get(f"/targets/{tid}/export.json", auth=auth).json()["target"]
+    assert all("ai" not in f for f in plain["findings"])
+    r = client.get(f"/targets/{tid}/export.json?ai=1", auth=auth)
+    assert "-with-ai" in r.headers["content-disposition"]
+    full = r.json()["target"]
+    [found] = [f for f in full["findings"] if f["id"] == fid]
+    assert [a["answer"]["summary"] for a in found["ai"]] == [
+        "Claude says real.", "Gemini says harmless."]
+    assert all(s["ai_reviews"] == [] for s in full["scans"])  # none answered yet
 
     system = client.get("/system", auth=auth).text
     assert "<strong>gemini-3.8-flash</strong> · OpenAI-compatible" in system

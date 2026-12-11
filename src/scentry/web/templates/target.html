@@ -541,6 +541,8 @@
 {{ export_dialog("Export " ~ target.name, [
   ("Everything (JSON)", "/targets/" ~ target.id ~ "/export.json",
    "Findings and scans" ~ (", with Barkley's reports" if ha else "") ~ "."),
+  ("Everything, with AI explanations (JSON)", "/targets/" ~ target.id ~ "/export.json?ai=1",
+   "The same, with every model's explanation of each finding and review of each scan."),
   ("SARIF", "/targets/" ~ target.id ~ "/export.sarif", "For GitHub code scanning, DefectDojo and the like."),
   ("Open findings (CSV)", "/export/findings.csv?status=open&target=" ~ target.id, "A spreadsheet of what is open."),
   ("All findings (CSV)", "/export/findings.csv?target=" ~ target.id, "Open, suppressed and fixed, with each suppression's reason."),

@@ -1145,10 +1145,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return None, "all"
 
     @app.get("/export.json")
-    def export_everything(tab: str = "", session: Session = session_dep,
+    def export_everything(tab: str = "", ai: bool = False, session: Session = session_dep,
                           user: str = user_dep):  # fmt: skip
         only, name = export_scope(session, tab, None)
-        return download(as_json(export.export_all(session, only)), "application/json",
+        return download(as_json(export.export_all(session, only, ai)), "application/json",
                         export.filename(name, "json"))  # fmt: skip
 
     @app.get("/export/findings.csv")
@@ -1161,11 +1161,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         export.filename(f"{name}-findings-{status or 'all'}", "csv"))  # fmt: skip
 
     @app.get("/targets/{target_id}/export.json")
-    def export_target_json(target_id: int, session: Session = session_dep,
+    def export_target_json(target_id: int, ai: bool = False, session: Session = session_dep,
                            user: str = user_dep):  # fmt: skip
         target = get_target(session, target_id)
-        return download(as_json(export.export_target(session, target)), "application/json",
-                        export.filename(target.name, "json"))  # fmt: skip
+        return download(as_json(export.export_target(session, target, ai)), "application/json",
+                        export.filename(f"{target.name}{'-with-ai' if ai else ''}",
+                                        "json"))  # fmt: skip
 
     @app.get("/targets/{target_id}/export.sarif")
     def export_target_sarif(target_id: int, session: Session = session_dep,
@@ -1357,16 +1358,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     def shared(session: Session, finding_id: int, explain: str) -> dict:
         """A finding as Markdown, with a model's explanation if one was asked for
-        (explain=<slot>; 1 is the first model's) and there is one."""
+        (explain=<slot>; 1 is the first model's) and there is one, or every model's
+        (explain=all)."""
         finding = session.get(Finding, finding_id)
         if finding is None:
             raise HTTPException(404)
         notes = [n for n in ai.answers(session, "finding", finding.id)
                  if n.status == "done" and n.result]  # fmt: skip
-        include = next((n for n in notes if str(n.slot) == explain), None)
+        include = notes if explain == "all" else [n for n in notes if str(n.slot) == explain]
         scan = session.get(Scan, finding.last_seen_scan_id) if finding.last_seen_scan_id else None
         body = export.finding_markdown(finding, scan, include)
         return {"f": finding, "target": finding.target, "notes": notes, "include": include,
+                "explain": explain if include else "0",
                 "names": ai_providers.names({n.slot: (n.model, None) for n in notes}),
                 "body": body, "secret": finding.scanner in export.SECRET_SCANNERS}  # fmt: skip
 

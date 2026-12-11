@@ -1,7 +1,8 @@
 """Results out of Scentry, for other tools and for people.
 
 - JSON: one target or everything, with findings, suppressions, scans and Barkley's
-  reports. Its layout carries a "format" version; fields may be added, never renamed.
+  reports; on request, every model's explanations and scan reviews (each marked as a
+  model's). Its layout carries a "format" version; fields may be added, never renamed.
 - SARIF 2.1.0: one target's open and suppressed findings, for GitHub code scanning,
   DefectDojo and other tools that import it.
 - CSV: every finding, for a spreadsheet.
@@ -117,6 +118,22 @@ def scan_dict(s: Scan, *, report: bool = True) -> dict[str, Any]:
     return out
 
 
+def _answers(session: Session, kind: str, ids: list[int]) -> dict[int, list[dict]]:
+    """Every model's finished answer about these findings or scans, in slot order."""
+    if not ids:
+        return {}
+    rows = session.scalars(select(AiNote).where(
+        AiNote.kind == kind, AiNote.subject_id.in_(ids), AiNote.status == "done",
+        AiNote.result.is_not(None)).order_by(AiNote.subject_id, AiNote.slot))  # fmt: skip
+    out: dict[int, list[dict]] = {}
+    for n in rows:
+        out.setdefault(n.subject_id, []).append({
+            "model": n.model, "slot": n.slot, "finished_at": _iso(n.finished_at),
+            # Written by an AI model from what the scanners recorded: it can be wrong.
+            "answer": n.result})  # fmt: skip
+    return out
+
+
 def _latest_result(target: Target) -> Scan | None:
     version = target.installed_version if target.origin == "hacs" else None
     for scan in target.scans:  # newest first
@@ -126,11 +143,29 @@ def _latest_result(target: Target) -> Scan | None:
 
 
 def target_dict(session: Session, target: Target, *, scans: int = SCANS_PER_TARGET,
-                reports: bool = True) -> dict[str, Any]:  # fmt: skip
+                reports: bool = True, ai: bool = False) -> dict[str, Any]:  # fmt: skip
+    """`ai`: with every model's explanation of each finding ("ai") and review of each
+    scan ("ai_reviews")."""
     found = session.scalars(select(Finding).where(Finding.target_id == target.id)).all()
     found = sorted(found, key=lambda f: (f.status != "open", SEVERITY_RANK.get(f.severity, 9),
                                          f.scanner, f.file or ""))  # fmt: skip
     latest = _latest_result(target)
+    listed = ([latest] if latest else []) + list(target.scans[:scans])
+    explained = _answers(session, "finding", [f.id for f in found]) if ai else {}
+    reviewed = _answers(session, "scan", list({s.id for s in listed})) if ai else {}
+
+    def scan_out(s: Scan) -> dict[str, Any]:
+        out = scan_dict(s, report=reports)
+        if ai:
+            out["ai_reviews"] = reviewed.get(s.id, [])
+        return out
+
+    def finding_out(f: Finding) -> dict[str, Any]:
+        out = finding_dict(f)
+        if ai:
+            out["ai"] = explained.get(f.id, [])
+        return out
+
     return {
         "id": target.id,
         "name": target.name,
@@ -151,18 +186,18 @@ def target_dict(session: Session, target: Target, *, scans: int = SCANS_PER_TARG
                    "min_severity": target.notify_min_severity,
                    "clean_updates": target.notify_clean_updates,
                    "failures": target.notify_failures},  # fmt: skip
-        "result": scan_dict(latest, report=reports) if latest else None,
+        "result": scan_out(latest) if latest else None,
         # What the grade counts (my code): open findings folded into problems.
         "grade_issues": [
             {"severity": i.severity, "scanner": i.scanner, "rule_id": i.rule_id,
              "title": i.title, "places": i.count, "also": i.also, "deduction": i.deduction}
             for i in issues([f for f in found if f.status == "open"])
         ] if target.profile == "owned" else None,
-        "findings": [finding_dict(f) for f in found],
+        "findings": [finding_out(f) for f in found],
         # Rules suppressed in some files: their findings now and the ones scans find later.
         "rule_suppressions": [rule_suppression_dict(r, utcnow())
                               for r in target.rule_suppressions],  # fmt: skip
-        "scans": [scan_dict(s, report=reports) for s in target.scans[:scans]],
+        "scans": [scan_out(s) for s in target.scans[:scans]],
     }
 
 
@@ -171,15 +206,16 @@ def _envelope(**content) -> dict[str, Any]:
             "exported_at": _iso(utcnow()), **content}  # fmt: skip
 
 
-def export_target(session: Session, target: Target) -> dict[str, Any]:
-    return _envelope(target=target_dict(session, target))
+def export_target(session: Session, target: Target, ai: bool = False) -> dict[str, Any]:
+    return _envelope(target=target_dict(session, target, ai=ai))
 
 
-def export_all(session: Session, only: set[int] | None = None) -> dict[str, Any]:
+def export_all(session: Session, only: set[int] | None = None,
+               ai: bool = False) -> dict[str, Any]:  # fmt: skip
     """Every target (or those in `only`) with its findings and current result (and that
     result's report); the scan history is in each target's own export."""
     targets = session.scalars(select(Target).order_by(Target.id)).all()
-    return _envelope(targets=[target_dict(session, t, scans=0) for t in targets
+    return _envelope(targets=[target_dict(session, t, scans=0, ai=ai) for t in targets
                               if only is None or t.id in only])
 
 
@@ -370,11 +406,12 @@ def issue_title(f: Finding) -> str:
     return (f"{title} in {f.file}" if f.file else title)[:200]
 
 
-def finding_markdown(f: Finding, scan: Scan | None, explanation: AiNote | None = None) -> str:
+def finding_markdown(f: Finding, scan: Scan | None,
+                     explanations: list[AiNote] | AiNote | None = None) -> str:  # fmt: skip
     """One finding as Markdown: what was found, where, in which version, the code excerpt
-    and, if given, the AI's explanation, marked as such. For an add-on the explanation's
-    advice is left out: it is written for someone deciding whether to install it, not
-    for its author."""
+    and, if given, the AI's explanations (one model's, or several), each marked as such.
+    For an add-on an explanation's advice is left out: it is written for someone deciding
+    whether to install it, not for its author."""
     target = f.target
     link = source_link(github_repo(target), scan, f)
     where = f"{f.file}:{f.line}" if f.file and f.line else f.file or ""
@@ -398,10 +435,15 @@ def finding_markdown(f: Finding, scan: Scan | None, explanation: AiNote | None =
         parts.append(md_text(f.message))
     if f.evidence and f.scanner not in SECRET_SCANNERS:
         parts.append(md_block(f.evidence, _language(f.file)))
-    answer = explanation.result if explanation and explanation.status == "done" else None
-    if answer:
+    if isinstance(explanations, AiNote):
+        explanations = [explanations]
+    for explanation in explanations or []:
+        answer = explanation.result if explanation.status == "done" else None
+        if not answer:
+            continue
         parts.append(f"#### Explanation by {md_code(explanation.model or 'an AI model')}")
-        parts.append("*Written by an AI model from what the scanner recorded. It can be wrong.*")
+        parts.append("*Written by an AI model from what the scanner recorded. "
+                     "It can be wrong.*")
         if answer.get("summary"):
             parts.append(md_text(answer["summary"]))
         if answer.get("real") in REAL:

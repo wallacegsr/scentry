@@ -24,19 +24,22 @@
       <nav class="segmented" aria-label="The AI explanation">
         <a href="?explain=0" {% if not include %}class="on" aria-current="true"{% endif %}>Without explanation</a>
         {% for n in notes %}
-        <a href="?explain={{ n.slot }}" {% if n is sameas include %}class="on" aria-current="true"{% endif %}>With {{ names[n.slot] }}'s{% if notes|length == 1 %} explanation{% endif %}</a>
+        <a href="?explain={{ n.slot }}" {% if explain == n.slot|string %}class="on" aria-current="true"{% endif %}>With {{ names[n.slot] }}'s{% if notes|length == 1 %} explanation{% endif %}</a>
         {% endfor %}
+        {% if notes|length > 1 %}
+        <a href="?explain=all" {% if explain == "all" %}class="on" aria-current="true"{% endif %}>With all {{ notes|length }}</a>
+        {% endif %}
       </nav>
       {% endif %}
     </div>
     <div class="card-body">
       <textarea class="markdown" readonly rows="22" spellcheck="false" aria-label="The finding as Markdown">{{ body }}</textarea>
       <p class="muted small">Click in the box, then Ctrl+A and Ctrl+C to copy it; GitHub shows it formatted.
-        {%- if include %} The explanation is marked as an AI model's, which can be wrong.
+        {%- if include %} {{ "Each explanation is" if include|length > 1 else "The explanation is" }} marked as an AI model's, which can be wrong.
           {%- if target.profile == "ha" %} Its advice to you about installing is left out.{% endif %}{% endif %}
         {%- if secret %} The code excerpt is left out: it is the line with the secret.{% endif %}</p>
       <div class="actions">
-        <a class="btn ghost" href="/findings/{{ f.id }}/finding.md?explain={{ include.slot if include else 0 }}" download>{{ icon("download", 16) }} Download .md</a>
+        <a class="btn ghost" href="/findings/{{ f.id }}/finding.md?explain={{ explain }}" download>{{ icon("download", 16) }} Download .md</a>
       </div>
     </div>
   </section>

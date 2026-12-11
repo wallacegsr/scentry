@@ -76,11 +76,7 @@ BLANKED_NOTE = ("A secret's value is never shown: its evidence is the line it is
                "the value reads like one.")
 
 # GitHub Actions used by tag, not by commit: whoever can move the tag runs code in the job.
-UNPINNED_RULES = {
-    "zizmor/unpinned-uses",
-    "yaml.github-actions.security.github-actions-mutable-action-tag."
-    "github-actions-mutable-action-tag",
-}  # fmt: skip
+UNPINNED_RULES = {rule for _, rule in findings.SAME_PROBLEM[0]}
 _ACTION = re.compile(r"([A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+)@([A-Za-z0-9_.-]+)")
 # An action that signs, publishes or logs in to a cloud: its job holds the keys to them.
 _KEYS = re.compile(r"sign|login|credential|publish|release|deploy|attest|notari|secret|"

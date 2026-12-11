@@ -309,6 +309,22 @@ def test_grade_counts_each_problem_once():
     assert findings.grade(unpinned + twin + [poison], True) == (80, "B")
 
 
+def test_rules_known_to_report_one_problem_merge_where_one_finds_less():
+    """zizmor sees a reusable workflow's `uses:` that Semgrep's rule doesn't: Semgrep's
+    places are all among zizmor's, so it is still one issue. Rules not known to report
+    the same problem stay apart unless they flag exactly the same places."""
+    zizmor, semgrep = sorted(findings.SAME_PROBLEM[0])[::-1]
+    unpinned = [raw(zizmor[1], file=".github/workflows/w.yml", line=n, scanner="zizmor")
+                for n in (22, 50, 64, 72)]  # fmt: skip
+    tag = [raw(semgrep[1], file=".github/workflows/w.yml", line=n, scanner="semgrep",
+               severity="medium") for n in (50, 64, 72)]  # fmt: skip
+    [one] = findings.issues(unpinned + tag)
+    assert one.scanner == "zizmor" and one.also == [f"semgrep: {semgrep[1]}"]
+    other = [raw("other-rule", file=".github/workflows/w.yml", line=n, scanner="semgrep",
+                 severity="medium") for n in (50, 64)]  # fmt: skip
+    assert len(findings.issues(unpinned + other)) == 2
+
+
 def test_a_rule_its_scanner_is_unsure_of_counts_a_step_lower():
     def rated(rule, severity, confidence="low", **kw):
         r = raw(rule, severity=severity, **kw)

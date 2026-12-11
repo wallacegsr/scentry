@@ -425,6 +425,26 @@ class Issue:
         return DEDUCTIONS.get(self.counted or self.severity, 0)
 
 
+# Rules of different scanners that report the same problem. Where one finds a place the
+# other doesn't (zizmor sees a reusable workflow's `uses:`, Semgrep only steps'), they are
+# still one issue: one only finds less of it.
+SAME_PROBLEM = (
+    frozenset({("zizmor", "zizmor/unpinned-uses"),
+               ("semgrep", "yaml.github-actions.security.github-actions-mutable-action-tag."
+                           "github-actions-mutable-action-tag")}),
+)  # fmt: skip
+
+
+def _same_problem(a: Issue, b: Issue) -> bool:
+    if not (a.places and b.places):
+        return False
+    if a.places == b.places:
+        return True
+    pair = {(a.scanner, a.rule_id), (b.scanner, b.rule_id)}
+    return any(pair == known for known in SAME_PROBLEM) and (
+        a.places <= b.places or b.places <= a.places)
+
+
 def graded(f) -> str:
     """The severity a finding is graded at: a step lower when its scanner rates it low
     confidence."""
@@ -443,7 +463,9 @@ def issues(open_findings) -> list[Issue]:
       actions are one thing to fix, not thirteen;
     - two scanners' rules that flag exactly the same places are one issue (Semgrep and
       zizmor both report unpinned actions, for instance), at the worse severity.
-    Rules that only share some places are different problems and stay apart.
+    Rules that only share some places are different problems and stay apart, unless
+    they are known to report the same problem (SAME_PROBLEM) and one's places are all
+    among the other's.
     - a finding that reports only vulnerabilities another finding reports (`same_as`)
       is that finding's issue, not one of its own;
     - a finding its scanner rates low confidence is graded a step lower: an issue counts
@@ -482,12 +504,13 @@ def issues(open_findings) -> list[Issue]:
                                                        -i.count, i.scanner, i.rule_id))  # fmt: skip
     kept: list[Issue] = []
     for issue in ordered:  # the worse of a duplicate pair comes first and absorbs the other
-        twin = next((k for k in kept if k.scanner != issue.scanner and k.places
-                     and k.places == issue.places), None)  # fmt: skip
+        twin = next((k for k in kept if k.scanner != issue.scanner
+                     and _same_problem(k, issue)), None)  # fmt: skip
         if twin is None:
             kept.append(issue)
         else:
             twin.also.append(f"{issue.scanner}: {issue.rule_id}")
+            twin.places = twin.places | issue.places
             twin.counted = _worse(twin.counted, issue.counted)
     return kept
 
