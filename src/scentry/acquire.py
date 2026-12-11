@@ -10,6 +10,7 @@ import re
 import shutil
 import stat
 import subprocess
+import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import NamedTuple
@@ -98,6 +99,10 @@ class Fetched(NamedTuple):
     # Why only the latest commit was fetched, when it was: "the repository is 533 MB on
     # GitHub with its history, more than 200 MB". None: the whole history, or a folder.
     shallow: str | None = None
+    # Whether GitHub keeps it private (it doesn't show it to anyone without access): the
+    # AI's models it may go to follow this unless the target says otherwise. None: not
+    # on GitHub, or GitHub didn't say.
+    private: bool | None = None
 
 
 class _TooBig(Exception):
@@ -116,18 +121,19 @@ def acquire(source: str, ref: str | None, dest: Path, settings: Settings) -> Fet
         shutil.copytree(source, dest, symlinks=True)
         return Fetched(_head(dest))
     limit = settings.full_clone_max_mb
-    size = github_size_mb(source, settings)
+    size, private = github_repo(source, settings)
     if size is not None and size > limit:
         return _clone_latest(source, ref, dest, settings,
                              f"the repository is {size} MB on GitHub with its history, "
-                             f"more than {limit} MB")  # fmt: skip
+                             f"more than {limit} MB")._replace(private=private)  # fmt: skip
     try:
         _clone(source, ref, dest, settings, latest_only=False)
     except _TooBig as exc:
         if dest.exists():
             remove_tree(dest)
-        return _clone_latest(source, ref, dest, settings, f"its full history {exc}")
-    return Fetched(_head(dest))
+        return _clone_latest(source, ref, dest, settings,
+                             f"its full history {exc}")._replace(private=private)  # fmt: skip
+    return Fetched(_head(dest), private=private)
 
 
 def _clone_latest(source: str, ref: str | None, dest: Path, settings: Settings,
@@ -177,13 +183,19 @@ def _head(tree: Path) -> str | None:
     return head.stdout.strip() if head.returncode == 0 else None
 
 
-def github_size_mb(source: str, settings: Settings) -> int | None:
-    """A GitHub repository's size in MB, as GitHub's API gives it (its history, packed):
-    one small request. None when it isn't on GitHub or GitHub doesn't say (a private
-    repository, the API's hourly limit, no answer)."""
+class GitHubRepo(NamedTuple):
+    size_mb: int | None  # its history, packed
+    private: bool | None
+
+
+def github_repo(source: str, settings: Settings) -> GitHubRepo:
+    """What GitHub's API says of a repository, without the clone token: one small
+    request. Its size in MB, and whether it's private: a repository GitHub won't show
+    (404) is private, or gone, which the clone then says. Nones when it isn't on GitHub
+    or GitHub doesn't say (the API's hourly limit, no answer)."""
     m = _GITHUB.match(source)
     if not m:
-        return None
+        return GitHubRepo(None, None)
     headers = {"Accept": "application/vnd.github+json", "User-Agent": "scentry"}
     if settings.public_github_token:  # meant for this API; a clone token isn't sent here
         headers["Authorization"] = f"Bearer {settings.public_github_token}"
@@ -191,12 +203,23 @@ def github_size_mb(source: str, settings: Settings) -> int | None:
                                  headers=headers)  # fmt: skip
     try:
         with urllib.request.urlopen(req, timeout=20) as res:  # noqa: S310 - https, fixed host
-            size = json.loads(res.read(1_000_000)).get("size")
-    except (OSError, ValueError, AttributeError, http.client.HTTPException):
-        return None
+            doc = json.loads(res.read(1_000_000))
+    except urllib.error.HTTPError as e:
+        return GitHubRepo(None, True if e.code == 404 else None)
+    except (OSError, ValueError, http.client.HTTPException):
+        return GitHubRepo(None, None)
+    if not isinstance(doc, dict):
+        return GitHubRepo(None, None)
+    size, private = doc.get("size"), doc.get("private")
     if isinstance(size, bool) or not isinstance(size, int) or size < 0:
-        return None
-    return size // 1024  # it counts in KB
+        size = None
+    return GitHubRepo(size // 1024 if size is not None else None,  # it counts in KB
+                      private if isinstance(private, bool) else None)
+
+
+def github_size_mb(source: str, settings: Settings) -> int | None:
+    """A GitHub repository's size in MB, as GitHub's API gives it (github_repo)."""
+    return github_repo(source, settings).size_mb
 
 
 def _force_remove(func, path, _exc) -> None:

@@ -51,3 +51,8 @@ given them. Errors shown on the portal are scrubbed of them. Text that comes fro
 scanned code (names, file paths, rule titles) is cut down to plain letters, digits and
 punctuation before it goes into a message, so a repository can't put a mention, markup
 or a link in your notifications.
+
+A message still tells the service carrying it (Discord, Telegram, Pushover...) which
+repositories you scan and what was found in them. `SCENTRY_NOTIFY_DETAIL=minimal`
+leaves that out: each notice says only what kind it is (*New findings*, *Scan failed*)
+and links to the portal (`SCENTRY_PUBLIC_URL`), where the rest is.

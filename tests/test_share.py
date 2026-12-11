@@ -21,10 +21,11 @@ def client(tmp_path):
     return TestClient(create_app(settings), follow_redirects=False)
 
 
-def add(profile="owned", source="https://github.com/me/app.git", explained=False, **finding):
+def add(profile="owned", source="https://github.com/me/app.git", explained=False, mine=True,
+        **finding):  # fmt: skip
     """A target with one scan and one finding; returns the finding's id."""
     with db.SessionLocal() as s:
-        t = Target(name="app", profile=profile, source=source)
+        t = Target(name="app", profile=profile, source=source, mine=mine)
         s.add(t)
         s.flush()
         scan = Scan(target_id=t.id, status="done", ref="v1.2", commit_sha="abc123def4567890",
@@ -163,3 +164,11 @@ def test_share_add_on_and_elsewhere(client):
     assert "isn't on GitHub" in elsewhere and "issues/new" not in elsewhere
     long = client.get(f"/findings/{add(evidence='x = 1\n' * 2000)}/share", auth=AUTH).text
     assert "too long to fill in" in long and "&amp;body=" not in long
+
+
+def test_someone_elses_repository_is_told_privately_first(client):
+    page = client.get(f"/findings/{add(mine=False, source='https://github.com/them/lib.git')}"
+                      "/share", auth=AUTH).text  # fmt: skip
+    assert "someone else's code" in page and "tell the\n        author privately first" in page
+    assert 'href="https://github.com/them/lib/security"' in page
+    assert "Draft an advisory" not in page  # only the owner can

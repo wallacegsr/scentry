@@ -18,12 +18,13 @@ import time
 from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
-from scentry import commits, db, logs, pipeline, proc, updates
+from scentry import commits, db, logs, pipeline, proc, retention, updates
 from scentry.config import Settings, get_settings
 from scentry.models import Scan, Target, utcnow
 from scentry.scanners import barkley
 
 log = logging.getLogger(__name__)
+PRUNE_SECONDS = 6 * 3600  # how often old scans are cleared out (retention.py)
 ACTIVE = ("queued", "running")
 
 
@@ -139,12 +140,20 @@ def main(settings: Settings | None = None) -> None:
             log.exception("couldn't compare Barkley's checks with the stored scans'")
             session.rollback()
     log.info("runner ready")
-    last_schedule = 0.0
+    last_schedule = last_prune = 0.0
     while True:
         with db.SessionLocal() as session:
             if time.monotonic() - last_schedule > 60:
                 schedule_due(session)
                 last_schedule = time.monotonic()
+            if settings.keep_days > 0 and time.monotonic() - last_prune > PRUNE_SECONDS:
+                last_prune = time.monotonic()
+                try:
+                    if n := retention.prune(session, settings.keep_days, utcnow()):
+                        log.info("removed %s scan(s) older than %s days", n, settings.keep_days)
+                except Exception:
+                    log.exception("couldn't clear out old scans")
+                    session.rollback()
             scan = claim(session)
             if scan is not None:
                 scan_id = scan.id

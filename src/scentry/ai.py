@@ -30,7 +30,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from scentry import ai_providers, db, deps, findings, logs, readings, sarif
+from scentry import ai_providers, db, deps, findings, logs, privacy, readings, sarif
 from scentry.ai_providers import AiError, Provider, Retry
 from scentry.config import Settings, get_settings
 from scentry.models import (
@@ -269,6 +269,26 @@ def models(session: Session) -> list[AiState]:
     """The models set up, in slot order: the portal offers these."""
     return list(session.scalars(select(AiState).where(AiState.configured)
                                 .order_by(AiState.id)))  # fmt: skip
+
+
+SENDS = ("any", "local")  # Target.ai_models
+KEPT_LOCAL = "This repository's findings go to models on this network only (its settings say so)."
+
+
+def sends_to(target: Target) -> str:
+    """Which models a target's findings may go to: "any", or "local" ones only. Unset:
+    local only for a repository GitHub last said is private."""
+    return target.ai_models if target.ai_models in SENDS else (
+        "local" if target.private else "any")  # fmt: skip
+
+
+def may_send(target: Target, model: AiState) -> bool:
+    return model.local or sends_to(target) == "any"
+
+
+def models_for(session: Session, target: Target) -> list[AiState]:
+    """The models set up that this target's findings may go to."""
+    return [m for m in models(session) if may_send(target, m)]
 
 
 def enabled(session: Session) -> bool:
@@ -824,10 +844,19 @@ def run_once(session: Session, provider: Provider, settings: Settings,
         note.status, note.error, note.finished_at = "error", "It no longer exists.", now
         session.commit()
         return "error"
+    target = session.get(Target, note.target_id)
+    if target is not None and not may_send(target, state):
+        # The portal doesn't offer it, but a request made before the setting changed (or
+        # before GitHub said the repository is private) may be waiting.
+        note.status, note.error, note.finished_at = "error", KEPT_LOCAL, now
+        session.commit()
+        return "error"
     note.status, note.started_at = "running", now
     session.commit()
 
     text, schema = build(session, subject)
+    if not state.local:
+        text = privacy.scrub(text, privacy.words(settings, target))
     try:
         with _alive(slot):
             answer = provider.ask(SYSTEM, text, schema)
@@ -916,7 +945,7 @@ def auto_reviews(session: Session, default: str, now: datetime.datetime | None =
     version), which has a review, isn't reviewed again: a weekly rescan of unchanged
     code would use up the day's answers on the same thing. Returns how many asked."""
     now = now or utcnow()
-    set_up = [m.id for m in models(session)]
+    set_up = models(session)
     asked = 0
     for scan in session.scalars(select(Scan).where(Scan.status.in_(("done", "failed")),
                                                    Scan.ai_auto.is_(None))
@@ -924,7 +953,8 @@ def auto_reviews(session: Session, default: str, now: datetime.datetime | None =
         if (scan.finished_at or scan.queued_at) < now - AUTO_STALE:
             scan.ai_auto = "stale"
             continue
-        slots = auto_slots(scan.target.ai_review, default, set_up)
+        slots = auto_slots(scan.target.ai_review, default,
+                           [m.id for m in set_up if may_send(scan.target, m)])
         if not slots:
             scan.ai_auto = "off"
             continue
@@ -988,6 +1018,7 @@ def start(settings: Settings) -> list[tuple[int, Provider]]:
             state.configured, state.provider = provider is not None, setup.provider or None
             state.model, state.seen_at = (provider.model if provider else None), utcnow()
             state.daily_limit = setup.daily_limit
+            state.local = provider is not None and ai_providers.is_local(settings, n)
             if n == 1:
                 state.auto_review = settings.ai_auto_review  # for the portal to show
             # A fresh start that passes the check clears an old problem from the System tab,
@@ -1001,8 +1032,10 @@ def start(settings: Settings) -> list[tuple[int, Provider]]:
             continue
         if problem:
             log.warning("%s", problem)
-        log.info("model %s: %s (%s), at most %s requests a day", n, provider.model,
-                 ai_providers.PROVIDERS[provider.name], setup.daily_limit or "unlimited")
+        log.info("model %s: %s (%s, %s), at most %s requests a day", n, provider.model,
+                 ai_providers.PROVIDERS[provider.name],
+                 "on this network" if ai_providers.is_local(settings, n) else
+                 "elsewhere: what it's sent is scrubbed", setup.daily_limit or "unlimited")
         on.append((n, provider))
     return on
 

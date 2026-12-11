@@ -37,6 +37,8 @@ def run_scan(
                 ctx.tree = work / "tree"
                 got = acquire.acquire(target.source, ctx.ref, ctx.tree, settings)
                 scan.commit_sha, scan.shallow = got.sha, got.shallow
+                if got.private is not None:
+                    target.private = got.private
                 ctx.shallow = got.shallow
                 if got.shallow:
                     log.info("scan %s: the latest commit only: %s", scan_id, got.shallow)

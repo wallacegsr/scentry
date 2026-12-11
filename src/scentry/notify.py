@@ -27,6 +27,8 @@ Each target can be muted, or override any of those settings, on its page in the 
 
 Text that comes from scanned code (names, paths, rule titles) is cut down to a plain
 character set before it goes into a message, so it can't carry mentions, markup or links.
+With SCENTRY_NOTIFY_DETAIL=minimal a message says only what kind of notice each is, and
+links to the portal: the service carrying it learns nothing about the code.
 This service holds the notification URLs (they contain secrets) and nothing else does.
 """
 
@@ -405,8 +407,10 @@ def compose(items: list[Item], settings: Settings) -> tuple[str, str, str]:
     title = "Scentry: " + (items[0].head if len(items) == 1 else f"{len(items)} notices")
     base = settings.public_url.rstrip("/")
     blocks = []
+    minimal = settings.notify_detail == "minimal"
     for item in items[:MAX_ITEMS]:
-        lines = [item.text, *(f"  {line}" for line in item.lines)]
+        # Minimal: the kind of notice only ("New findings"), nothing about what or where.
+        lines = [item.head] if minimal else [item.text, *(f"  {line}" for line in item.lines)]
         if base and item.scan_id:
             lines.append(f"  {base}/scans/{item.scan_id}")
         blocks.append("\n".join(lines))

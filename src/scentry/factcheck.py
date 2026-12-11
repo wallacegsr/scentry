@@ -2,7 +2,12 @@
 to it: an advisory id the findings don't have, a package at a version the scan didn't
 find, a count of rules or a total of points that isn't the score's. Only claims that can
 be matched exactly are checked; the rest of an answer is left to the reader, as the page
-says ("It can be wrong")."""
+says ("It can be wrong").
+
+Also pointed out: a link to anywhere but the advisory databases and scanners' docs, and
+a command that runs what it downloads or deletes or takes over things. Text in the
+scanned code can try to talk a model into passing those on; one that appears in the
+findings is said to come from the scanned code."""
 
 from __future__ import annotations
 
@@ -34,6 +39,23 @@ _TOTAL = re.compile(r"(?:add(?:s|ing)? up to|deductions?(?: that)? (?:add up to|
                     r"points in total|points? (?:are |were )?(?:taken|deducted) off)",
                     re.IGNORECASE)  # fmt: skip
 _SHARE = re.compile(r"(\d+) of the (\d+)")
+_URL = re.compile(r"\bhttps?://([A-Za-z0-9.-]{1,253})(?::\d+)?([^\s<>\"'`)\]]*)", re.IGNORECASE)
+# Advisory databases, registries and the scanners' and platforms' own documentation.
+KNOWN_HOSTS = {
+    "osv.dev", "nvd.nist.gov", "cve.org", "www.cve.org", "cve.mitre.org", "cwe.mitre.org",
+    "rustsec.org", "pypi.org", "crates.io", "docs.rs", "www.npmjs.com", "npmjs.com",
+    "pkg.go.dev", "rubygems.org", "packagist.org", "owasp.org", "cheatsheetseries.owasp.org",
+    "docs.github.com", "securitylab.github.com", "semgrep.dev", "docs.zizmor.sh",
+    "woodruffw.github.io", "gitleaks.io", "developer.android.com", "source.android.com",
+    "learn.microsoft.com", "docs.python.org", "developers.home-assistant.io",
+    "www.home-assistant.io", "docs.docker.com", "kubernetes.io",
+}  # fmt: skip
+_COMMAND = re.compile(
+    r"(?:curl|wget|iwr|Invoke-WebRequest)\b[^\n|]{0,300}\|\s*(?:sudo\s+)?(?:ba|z)?sh\b"
+    r"|\b(?:iex|Invoke-Expression)\b|\bpowershell(?:\.exe)?\s+-(?:e|enc|encodedcommand)\b"
+    r"|base64\s+(?:-d|--decode)[^\n|]{0,100}\|\s*(?:ba|z)?sh\b|\brm\s+-[a-z]*r[a-z]*f"
+    r"|\bchmod\s+(?:-R\s+)?777\b|\bsudo\s+\S+|\beval\s*\$\(|\bnc\s+-[a-z]*e\b",
+    re.IGNORECASE)  # fmt: skip
 _DEPENDENCY_WORDS = re.compile(r"depend|crate|package|advisor|lockfile|third-party|librar",
                                re.IGNORECASE)  # fmt: skip
 
@@ -45,6 +67,7 @@ class Facts:
     counts: Counter | None = None  # rules by the severity counted (a scan's)
     total: int | None = None  # points taken off in all (a scan's)
     from_deps: int | None = None  # of those, from vulnerable dependencies
+    material: str = ""  # the findings' own text (messages, evidence), lower case
 
 
 def _add(facts: Facts, f: Finding) -> None:
@@ -53,6 +76,7 @@ def _add(facts: Facts, f: Finding) -> None:
         facts.ids.update(str(i).upper() for i in group)
     if m := _AT.search(f.message or ""):
         facts.versions.setdefault(m[1].lower(), set()).add(m[2])
+    facts.material += "\n".join((f.title or "", f.message or "", f.evidence or "")).lower() + "\n"
 
 
 def for_finding(f: Finding) -> Facts:
@@ -104,6 +128,19 @@ def check(answer: Any, facts: Facts) -> list[str]:
             out.append(line)
 
     for text in _text(answer):
+        for m in _URL.finditer(text):
+            host = m[1].lower().rstrip(".")
+            if host in KNOWN_HOSTS or (host == "github.com" and "/advisories" in m[2]):
+                continue
+            where = ("it comes from the scanned code" if m[0].lower() in facts.material
+                     else "Scentry didn't give it that address")  # fmt: skip
+            say(f"It links to {host}: {where}. Check it before opening it.")
+        for m in _COMMAND.finditer(text):
+            command = m[0].strip()[:60]
+            where = (" It comes from the scanned code." if m[0].lower() in facts.material
+                     else "")  # fmt: skip
+            say(f"It suggests running \"{command}\": check what it does before running it."
+                + where)
         for m in _ID.finditer(text):
             if m[1].upper() not in facts.ids:
                 say(f"It names {m[1]}, which isn't among the findings.")

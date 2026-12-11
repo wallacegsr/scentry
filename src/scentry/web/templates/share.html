@@ -36,7 +36,7 @@
       <textarea class="markdown" readonly rows="22" spellcheck="false" aria-label="The finding as Markdown">{{ body }}</textarea>
       <p class="muted small">Click in the box, then Ctrl+A and Ctrl+C to copy it; GitHub shows it formatted.
         {%- if include %} {{ "Each explanation is" if include|length > 1 else "The explanation is" }} marked as an AI model's, which can be wrong.
-          {%- if target.profile == "ha" %} Its advice to you about installing is left out.{% endif %}{% endif %}
+          {%- if target.profile == "ha" or not target.mine %} Its advice to you, about using the code, is left out.{% endif %}{% endif %}
         {%- if secret %} The code excerpt is left out: it is the line with the secret.{% endif %}</p>
       <div class="actions">
         <a class="btn ghost" href="/findings/{{ f.id }}/finding.md?explain={{ explain }}" download>{{ icon("download", 16) }} Download .md</a>
@@ -50,7 +50,7 @@
     {% if not repo %}
       <p class="small">As far as Scentry knows, this code isn't on GitHub. Copy or download the Markdown and
         send it wherever its author takes reports.</p>
-    {% elif target.profile == "ha" %}
+    {% elif target.profile == "ha" or not target.mine %}
       <p class="small"><strong>This is someone else's code.</strong> If the problem could be exploited, tell the
         author privately first: a public issue tells everyone, including people who would use it. The
         repository's security page says whether it takes private reports, and how else to reach the author.</p>

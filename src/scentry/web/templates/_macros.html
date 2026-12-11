@@ -235,6 +235,8 @@
   {% endif %}
 </form>
 {% endif %}
+{% if a.kept_local %}<p class="muted small">Only models on this network are offered: this repository's
+  findings go to them only (its settings say so).</p>{% endif %}
 {% if a.models and not a.notes %}<p class="muted small">{{ a.who }} reads {{ about }}. Nothing is sent
   until you ask.</p>
 {% elif a.models|length > 1 and a.pick %}<p class="muted small">Asking a model again replaces its answer.</p>{% endif %}

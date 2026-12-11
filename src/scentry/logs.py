@@ -16,6 +16,7 @@ newest KEEP_ROWS.
 from __future__ import annotations
 
 import contextlib
+import copy
 import datetime
 import logging
 import queue
@@ -185,12 +186,36 @@ class DatabaseHandler(logging.Handler):
                       file=sys.stderr)  # fmt: skip
 
 
+class FirstLine(logging.Formatter):
+    """A console's format, with each message cut to its first line: the lines after it
+    are details (what a model's server sent back, an answer that couldn't be used, which
+    quote the scanned code) that the Log page has, and the container's output, which may
+    be collected and sent on, needn't (SCENTRY_LOG_CONSOLE_DETAILS)."""
+
+    def __init__(self, inner: logging.Formatter) -> None:
+        super().__init__()
+        self.inner = inner
+
+    def format(self, record: logging.LogRecord) -> str:
+        message = record.getMessage()
+        if "\n" in message:
+            record = copy.copy(record)
+            record.msg, record.args = message.split("\n", 1)[0] + " (details: the Log page)", None
+        return self.inner.format(record)
+
+
 def install(service: str, settings: Settings, *, prune_old: bool = False) -> DatabaseHandler:
     """Keep this service's log in the database too (call after db.configure). The one
     service with `prune_old` clears out old messages."""
     handler = DatabaseHandler(service, secrets_of(settings),
                               settings.log_days if prune_old else None)  # fmt: skip
-    logging.getLogger().addHandler(handler)
+    root = logging.getLogger()
+    if not settings.log_console_details:
+        for console in root.handlers:
+            if isinstance(console, DatabaseHandler) or isinstance(console.formatter, FirstLine):
+                continue
+            console.setFormatter(FirstLine(console.formatter or logging.Formatter()))
+    root.addHandler(handler)
     ours = logging.getLogger("scentry")
     if ours.getEffectiveLevel() > logging.INFO:
         ours.setLevel(logging.INFO)

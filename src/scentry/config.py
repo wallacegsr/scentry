@@ -97,6 +97,9 @@ class Settings(BaseSettings):
     notify_clean_updates: bool = False  # also announce offered updates that look fine
     notify_failures: bool = True  # a target whose scans start failing
     notify_max_wait_minutes: int = 15  # wait for the queue to drain, at most this long
+    # "full": what was found, where; "minimal": what kind of notice and a link to the
+    # portal, nothing about the code (for a service you'd rather didn't learn it).
+    notify_detail: Literal["full", "minimal"] = "full"
     public_url: str = ""  # the portal's address, for links in messages
 
     # --- AI explanations (the ai service) --------------------------------------------
@@ -140,11 +143,31 @@ class Settings(BaseSettings):
     # model, by its number (1, 2, 3). A target can say otherwise in its settings. A scan
     # whose result is the same as the one before, which was reviewed, isn't reviewed again.
     ai_auto_review: Literal["off", "all", "1", "2", "3"] = "off"
+    # Whether each model runs on this machine or network (SCENTRY_AI_LOCAL,
+    # SCENTRY_AI_2_LOCAL...). Unset: worked out from its address (ai_providers.is_local).
+    # A private repository's findings go to local models only, unless its page says
+    # otherwise; and what goes to a model elsewhere is scrubbed (privacy.py).
+    ai_local: bool | None = None
+    ai_2_local: bool | None = None
+    ai_3_local: bool | None = None
+    # Words never sent to a model elsewhere, separated by commas: an organisation's name,
+    # internal host or project names. Each is sent as "[private]".
+    ai_private_words: str = ""
+
+    # --- what is kept -----------------------------------------------------------------
+    # Scans older than this (days) are removed, with their AI reviews, except each
+    # target's latest and any a finding still points to; an earlier answer kept beside a
+    # newer one (to compare) goes too. 0: kept for good.
+    keep_days: int = 0
 
     # --- the log (System > Log in the portal) ------------------------------------------
     # Each service also keeps its messages in the database, to search in one place. The
     # web service clears out those older than this (days).
     log_days: int = 14
+    # Also print a message's details (what a model's server sent back, the answer that
+    # couldn't be used: text from scanned code) to the container's output. Off: the Log
+    # page has them, the output only each message's first line.
+    log_console_details: bool = False
 
     @model_validator(mode="wrap")
     @classmethod

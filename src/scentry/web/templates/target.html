@@ -457,6 +457,16 @@
           {% for k, label in auto_names.items() if k != "all" or review.models|length > 1 %}<option value="{{ k }}" {% if target.ai_review == k %}selected{% endif %}>{{ label }}</option>{% endfor %}
         </select>
         <span class="hint">The default is SCENTRY_AI_AUTO_REVIEW.</span></label>
+      {% if target.profile == "owned" %}
+      <label class="field">Send its findings to
+        <select name="send">
+          <option value="">default ({{ "models on this network only: GitHub says it's private" if target.private else "any model set up" }})</option>
+          <option value="any" {% if target.ai_models == "any" %}selected{% endif %}>any model set up</option>
+          <option value="local" {% if target.ai_models == "local" %}selected{% endif %}>models on this network only</option>
+        </select>
+        <span class="hint">A model elsewhere (a hosted API) gets the findings' code excerpts, scrubbed of
+          e-mail addresses, private addresses and names; see docs/ai.md.</span></label>
+      {% endif %}
       <div class="form-actions"><button>Save AI review</button></div>
     </form>
   </section>

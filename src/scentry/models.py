@@ -74,6 +74,11 @@ class Target(Base):
     # Which models review each new scan of it, unasked: "off", "all", or a model's slot
     # ("1", "2", "3"). None: SCENTRY_AI_AUTO_REVIEW, as the ai service says (AiState 1).
     ai_review: Mapped[str | None] = mapped_column(String(10), default=None)
+    # Which models its findings may be sent to: "any", or "local" (a model on this network
+    # only: AiState.local). None: "local" for a private repository (private, as GitHub
+    # last said), "any" otherwise. Kept by the ai service too, not only the portal.
+    ai_models: Mapped[str | None] = mapped_column(String(10), default=None)
+    private: Mapped[bool | None] = mapped_column(default=None)
 
     # A repository: its findings in someone else's code kept in it (node_modules/, vendor/,
     # minified files: findings.vendored) are suppressed as third party code, by the
@@ -375,6 +380,9 @@ class AiState(Base):
     provider: Mapped[str | None] = mapped_column(String(20), default=None)  # anthropic...
     model: Mapped[str | None] = mapped_column(String(100), default=None)
     daily_limit: Mapped[int] = mapped_column(default=0)  # 0: none
+    # It runs on this machine or network (ai_providers.is_local): a repository kept to
+    # local models (Target.ai_models) may be sent to it, and nothing is scrubbed.
+    local: Mapped[bool] = mapped_column(default=False, server_default=false())
     # Slot 1's row: SCENTRY_AI_AUTO_REVIEW, the models that review each new scan unasked
     # ("off", "all", "1", "2", "3") unless a target says otherwise. Shown in the portal.
     auto_review: Mapped[str] = mapped_column(String(10), default="off", server_default="off")

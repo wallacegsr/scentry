@@ -189,6 +189,7 @@ class Answers:
     waits: dict = field(default_factory=dict)
     # The shown answer's claims that don't match the findings (factcheck.check), a line each.
     mismatches: list = field(default_factory=list)
+    kept_local: bool = False  # models elsewhere aren't offered: ai.sends_to
 
     @property
     def set_up(self) -> set[int]:
@@ -212,8 +213,11 @@ def ai_answers(request: Request, session: Session, kind: str, subject_id: int | 
     """Every model's note about a finding or a scan, which to show (?ai=<slot>, else the
     first answer), and the menu of models to ask: it starts on the one last asked."""
     notes = ai.answers(session, kind, subject_id) if subject_id is not None else []
-    models = ai.models(session)
-    states = {m.id: m for m in models}
+    subject = (session.get(Finding if kind == "finding" else Scan, subject_id)
+               if subject_id is not None else None)  # fmt: skip
+    every = ai.models(session)
+    models = ai.models_for(session, subject.target) if subject is not None else every
+    states = {m.id: m for m in every}
 
     def wrote(n: AiNote) -> tuple[str | None, str | None]:
         st = states.get(n.slot)
@@ -231,18 +235,16 @@ def ai_answers(request: Request, session: Session, kind: str, subject_id: int | 
     pick = saved if saved in free or (saved == "all" and len(models) > 1 and free) else (
         free[0] if free else "")  # fmt: skip
     mismatches: list[str] = []
-    if shown is not None and shown.status == "done" and shown.result:
-        subject = session.get(Finding if kind == "finding" else Scan, subject_id)
-        if subject is not None:
-            facts = (factcheck.for_finding(subject) if kind == "finding"
-                     else factcheck.for_scan(session, subject))  # fmt: skip
-            mismatches = factcheck.check(shown.result, facts)
+    if shown is not None and shown.status == "done" and shown.result and subject is not None:
+        facts = (factcheck.for_finding(subject) if kind == "finding"
+                 else factcheck.for_scan(session, subject))  # fmt: skip
+        mismatches = factcheck.check(shown.result, facts)
     return Answers(notes, shown, ai_providers.names({n.slot: wrote(n) for n in notes}), models,
                    ai_providers.names({m.id: (m.model, m.provider) for m in models}), pick,
                    {m.id for m in models if ai.limit_reached(m, now)},
                    ai.agreement(notes) if kind == "finding" else None,
                    waits={m.id: w for m in models if (w := ai.waiting(m, now))},
-                   mismatches=mismatches)  # fmt: skip
+                   mismatches=mismatches, kept_local=len(models) < len(every))  # fmt: skip
 
 
 def reviews_of(session: Session, scans) -> dict[int, tuple[str, str]]:
@@ -1463,13 +1465,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return RedirectResponse(target_tab(target_id, "settings", "rescans", "#rescans"), 303)
 
     @app.post("/targets/{target_id}/ai-review")
-    def target_ai_review(target_id: int, models: str = Form(""),
+    def target_ai_review(target_id: int, models: str = Form(""), send: str = Form(""),
                          session: Session = session_dep, user: str = user_dep):  # fmt: skip
-        """Which models review each new scan unasked: off, all, one, or the default."""
+        """Which models review each new scan unasked: off, all, one, or the default; and
+        which its findings may go to: any, local ones, or the default (ai.sends_to)."""
         target = get_target(session, target_id)
-        if models not in ("", *ai.AUTO_CHOICES):
+        if models not in ("", *ai.AUTO_CHOICES) or send not in ("", *ai.SENDS):
             raise HTTPException(400)
-        target.ai_review = models or None
+        target.ai_review, target.ai_models = models or None, send or None
         session.commit()
         return RedirectResponse(target_tab(target_id, "settings", "ai-review", "#ai-review"), 303)
 
@@ -1560,9 +1563,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             user: str, slot: str, back: str) -> Response:  # fmt: skip
         """Ask the model picked (a slot, "all" of them, or "" for the only one) and go back
         to `back` (a path and an anchor), showing its answer. The pick is remembered."""
-        models = [m.id for m in ai.models(session)]
+        target = session.get(Target, target_id)
+        models = [m.id for m in (ai.models_for(session, target) if target else [])]
         if not models:
-            raise HTTPException(409, "AI explanations are off.")
+            raise HTTPException(409, "AI explanations are off, or no model set up may be "
+                                     "sent this repository's findings.")  # fmt: skip
         if slot == "all":
             chosen = models
         elif not slot:

@@ -253,6 +253,40 @@ second opinion to read, not a verdict. Grades, scores and notifications never de
 it, except through a suppression you accept from a [suggestion](#suggestions). Smaller models (most that run locally) are easier to mislead this way and weaker at
 security reasoning, so their answers are best read as hints.
 
+## Private code and models elsewhere
+
+A model is **local** when it runs on this machine or network. That's worked out from its
+address: a loopback or private address, a name without dots (a container's), or one
+under `.local`, `.lan`, `.internal` or `.home.arpa`. Claude never is.
+`SCENTRY_AI_LOCAL=true` (or `SCENTRY_AI_2_LOCAL`...) says so of one at a public name.
+
+- **A private repository's findings go to local models only.** Whether it's private is
+  what GitHub says at each scan: one GitHub won't show without a token is private. A
+  repository's **Settings › AI review** can send its findings to any model, or keep
+  someone else's public one local. The portal offers only the models it may use, and
+  the ai service refuses a request waiting for one it may no longer use.
+- **What goes to a model elsewhere is scrubbed.** Scentry replaces these with a
+  placeholder:
+  - e-mail addresses;
+  - private IP addresses (loopback's `127.0.0.1` and `0.0.0.0` stay: findings are
+    about them);
+  - host names under `.local`, `.lan`, `.internal`, `.corp` or `.home.arpa`;
+  - the user name in a home folder's path;
+  - the words in `SCENTRY_AI_PRIVATE_WORDS`;
+  - and, for a private repository, its name and owner.
+
+  A model quoting the code then quotes the placeholder, so such a quote can't back a
+  [suggestion](#suggestions).
+
+**Links and commands in answers.** Text in scanned code can try to get a model to
+pass a link or a command on to you. Each shown answer is checked for these:
+
+- a link to anywhere but the advisory databases and the scanners' own documentation;
+- a command that runs what it downloads (`curl … | sh`), deletes, or uses `sudo`.
+
+Each is listed under the answer, saying whether it came from the scanned code. Check
+it before you open or run it.
+
 ## Which local model
 
 In a small test (November 2026, Ollama on a 16 GB RTX 5080), four models explained nine

@@ -8,6 +8,7 @@ schema it is given; the answer is checked against it before anything is stored."
 from __future__ import annotations
 
 import datetime
+import ipaddress
 import json
 import logging
 import re
@@ -144,6 +145,30 @@ class Slot:
             keys = [claude, *keys] if n == 1 else [*keys, claude]
         key, key_var = next(((k.strip(), v) for k, v in keys if k.strip()), ("", keys[0][1]))
         return cls(n, provider, model.strip(), url.strip(), key, key_var, limit)
+
+
+_LOCAL_SUFFIXES = (".local", ".lan", ".internal", ".home.arpa", ".localhost", ".localdomain")
+
+
+def is_local(settings: Settings, n: int = 1) -> bool:
+    """Whether a slot's model runs on this machine or network: its SCENTRY_AI_LOCAL, else
+    its address, which is a loopback or private one, a name without dots (a container's,
+    host.docker.internal's sort) or under .local, .lan, .internal or .home.arpa. Claude
+    never is. A public name can be pointed at a LAN, but isn't taken as one unasked."""
+    said = settings.ai_local if n == 1 else getattr(settings, f"ai_{n}_local")
+    s = Slot.of(settings, n)
+    if s.provider == "anthropic" or not s.provider:
+        return False
+    if said is not None:
+        return said
+    host = (urlsplit(s.base_url or DEFAULT_URL.get(s.provider, "")).hostname or "").lower()
+    if not host:
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return "." not in host or host == "host.docker.internal" or host.endswith(_LOCAL_SUFFIXES)
+    return ip.is_private or ip.is_loopback or ip.is_link_local
 
 
 def make(settings: Settings, n: int = 1, *, client=None,

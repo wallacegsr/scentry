@@ -156,7 +156,31 @@ with comments.
 | Fewer scanners | `SCENTRY_DISABLED_SCANNERS=["bandit"]` |
 | Smaller box | `SCENTRY_RUNNER_MEMORY`, `SCENTRY_WORK_SIZE` (room for one scan's code and the scanners' temporary files: keep 1g) |
 | A longer or shorter log | `SCENTRY_LOG_DAYS` (14) |
+| Clear out old scans | `SCENTRY_KEEP_DAYS` (0: keep everything): [What is kept](#what-is-kept) |
 | Subnet clash with `172.30.255.0/28` | `SCENTRY_EGRESS_SUBNET` and `SCENTRY_EGRESS_IP` |
 | Scan what Home Assistant has installed | `SCENTRY_HASS_URL` and `SCENTRY_HASS_TOKEN`: [Home Assistant](home-assistant.md) |
 | Notifications | `SCENTRY_NOTIFY_URLS`: [Notifications](notifications.md) |
 | AI explanations (Claude, Ollama, llama.cpp, OpenAI-compatible) | `SCENTRY_AI_PROVIDER` and its settings: [AI explanations](ai.md) |
+
+## What is kept
+
+Scentry's database holds every finding with its excerpt of code, each scan, and what
+the AI's models answered. So:
+
+- **Backups** of the Postgres volume hold all of that: keep them as private as the
+  code scanned.
+- **Old scans** are kept for good unless `SCENTRY_KEEP_DAYS` says otherwise. Then the
+  runner removes older scans with their AI reviews every few hours, but keeps each
+  target's latest scan of each version and any scan a finding points to. An earlier
+  answer kept beside a model's newer one goes too.
+- **A removed target** takes its scans, findings, AI answers and suppressions with it.
+- **Exports** say at their top what they hold. One with AI answers holds them too.
+- **The containers' output** gets each log message's first line only. The rest (what
+  a model's server sent back, an answer that couldn't be used: text from scanned
+  code) is on the Log page, kept `SCENTRY_LOG_DAYS` days. `SCENTRY_LOG_CONSOLE_DETAILS=true`
+  prints it to the output as well, which matters if that output is collected or sent
+  on.
+- **API keys** for hosted models are best made for Scentry alone, and replaced if the
+  host is ever exposed. A model's daily limit caps what a leaked key could spend here.
+- **The runner** parses untrusted code. Keep it on the restricted network the
+  Compose file gives it; it never runs what it scans.

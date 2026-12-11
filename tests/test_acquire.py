@@ -59,7 +59,7 @@ class FakeGit:
 
 def fetch(monkeypatch, dest, settings, git, size=None):
     monkeypatch.setattr(acquire.proc, "run", git)
-    monkeypatch.setattr(acquire, "github_size_mb", lambda source, s: size)
+    monkeypatch.setattr(acquire, "github_repo", lambda source, s: acquire.GitHubRepo(size, None))
     return acquire.acquire(URL, None, dest, settings)
 
 
@@ -182,3 +182,20 @@ def test_a_timeout_kills_what_the_child_started(tmp_path):
     while not _gone(pid) and time.monotonic() < deadline:
         time.sleep(0.1)
     assert _gone(pid)
+
+
+def test_github_says_whether_a_repository_is_private(monkeypatch, settings):
+    import urllib.error
+
+    answers = [json.dumps({"size": 2048, "private": False}).encode(), 404, 403]
+
+    def urlopen(req, timeout):
+        a = answers.pop(0)
+        if isinstance(a, int):
+            raise urllib.error.HTTPError(req.full_url, a, "no", {}, None)
+        return Answer(a)
+
+    monkeypatch.setattr(acquire.urllib.request, "urlopen", urlopen)
+    assert acquire.github_repo(URL, settings) == (2, False)
+    assert acquire.github_repo(URL, settings) == (None, True)  # GitHub won't show it
+    assert acquire.github_repo(URL, settings) == (None, None)  # the hourly limit

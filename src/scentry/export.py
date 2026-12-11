@@ -201,13 +201,21 @@ def target_dict(session: Session, target: Target, *, scans: int = SCANS_PER_TARG
     }
 
 
-def _envelope(**content) -> dict[str, Any]:
-    return {"tool": "scentry", "tool_version": __version__, "format": FORMAT,
+CONTAINS = ("Findings with excerpts of the scanned code (secrets Gitleaks found are "
+            "blanked), file paths and scan results")
+CONTAINS_AI = ", and what the AI's models answered about them"
+
+
+def _envelope(ai: bool, **content) -> dict[str, Any]:
+    # Said first, for whoever opens the file: it can hold a private repository's code.
+    return {"contains": CONTAINS + (CONTAINS_AI if ai else "") + ". Keep it as private as the "
+                        "code it comes from.",
+            "tool": "scentry", "tool_version": __version__, "format": FORMAT,
             "exported_at": _iso(utcnow()), **content}  # fmt: skip
 
 
 def export_target(session: Session, target: Target, ai: bool = False) -> dict[str, Any]:
-    return _envelope(target=target_dict(session, target, ai=ai))
+    return _envelope(ai, target=target_dict(session, target, ai=ai))
 
 
 def export_all(session: Session, only: set[int] | None = None,
@@ -215,8 +223,8 @@ def export_all(session: Session, only: set[int] | None = None,
     """Every target (or those in `only`) with its findings and current result (and that
     result's report); the scan history is in each target's own export."""
     targets = session.scalars(select(Target).order_by(Target.id)).all()
-    return _envelope(targets=[target_dict(session, t, scans=0, ai=ai) for t in targets
-                              if only is None or t.id in only])
+    return _envelope(ai, targets=[target_dict(session, t, scans=0, ai=ai) for t in targets
+                                  if only is None or t.id in only])
 
 
 def sarif(session: Session, target: Target) -> dict[str, Any]:
@@ -410,8 +418,9 @@ def finding_markdown(f: Finding, scan: Scan | None,
                      explanations: list[AiNote] | AiNote | None = None) -> str:  # fmt: skip
     """One finding as Markdown: what was found, where, in which version, the code excerpt
     and, if given, the AI's explanations (one model's, or several), each marked as such.
-    For an add-on an explanation's advice is left out: it is written for someone deciding
-    whether to install it, not for its author."""
+    For someone else's code (an add-on, or a repository that isn't yours) an
+    explanation's advice is left out: it is written for someone deciding whether to use
+    it, not for its author."""
     target = f.target
     link = source_link(github_repo(target), scan, f)
     where = f"{f.file}:{f.line}" if f.file and f.line else f.file or ""
@@ -448,7 +457,7 @@ def finding_markdown(f: Finding, scan: Scan | None,
             parts.append(md_text(answer["summary"]))
         if answer.get("real") in REAL:
             parts.append(f"**{REAL[answer['real']]}:** {md_text(answer.get('reason'))}")
-        if answer.get("fix") and target.profile == "owned":
+        if answer.get("fix") and target.profile == "owned" and target.mine:
             parts.append(f"**What to do:** {md_text(answer['fix'])}")
     return "\n\n".join(parts) + "\n"
 
