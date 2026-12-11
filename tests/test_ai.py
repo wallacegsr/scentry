@@ -858,3 +858,19 @@ def test_a_secret_only_in_the_git_history_is_said_to_be(session):
     assert "1 secret of those found is only in the git history" in text
     f.details = None
     assert ai.HISTORY_NOTE not in ai.finding_prompt(session, f)[0]
+
+
+def test_a_request_waiting_for_a_model_it_may_no_longer_go_to_isnt_sent(session, settings):
+    f = owned_finding(session)
+    f.title = "Shell injection, from ops@corp.example.com at 10.0.0.7"
+    session.commit()
+    note = ai.request(session, "finding", f.id, f.target_id, "admin")
+    claude = FakeClaude(FINDING_ANSWER, FINDING_ANSWER)
+    assert ai.run_once(session, provider(claude), settings) == "done"
+    sent = claude.calls[0]["messages"][0]["content"]
+    assert "from [email] at [private address]" in sent  # Claude is never local
+
+    f.target.private = True
+    note = ai.request(session, "finding", f.id, f.target_id, "admin")
+    assert ai.run_once(session, provider(claude), settings) == "error"
+    assert note.error == ai.KEPT_LOCAL and len(claude.calls) == 1

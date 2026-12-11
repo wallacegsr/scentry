@@ -78,24 +78,6 @@ def test_a_private_repository_goes_to_local_models_only(session, settings):
     assert ai.auto_slots("all", "off", [m.id for m in ai.models_for(session, t)]) == [2]
 
 
-def test_a_request_waiting_for_a_model_it_may_no_longer_go_to_isnt_sent(session, settings):
-    from tests.test_ai import FINDING_ANSWER, FakeClaude, owned_finding, provider  # noqa: PLC0415
-
-    f = owned_finding(session)
-    f.title = "Shell injection, from ops@corp.example.com at 10.0.0.7"
-    session.commit()
-    note = ai.request(session, "finding", f.id, f.target_id, "admin")
-    claude = FakeClaude(FINDING_ANSWER, FINDING_ANSWER)
-    assert ai.run_once(session, provider(claude), settings) == "done"
-    sent = claude.calls[0]["messages"][0]["content"]
-    assert "from [email] at [private address]" in sent  # Claude is never local
-
-    f.target.private = True
-    note = ai.request(session, "finding", f.id, f.target_id, "admin")
-    assert ai.run_once(session, provider(claude), settings) == "error"
-    assert note.error == ai.KEPT_LOCAL and len(claude.calls) == 1
-
-
 def test_a_minimal_notification_says_nothing_about_the_code(settings):
     item = notify.Item("failure", "New findings", "New findings in acme/secret-app: 2 critical",
                        ["critical: SQL injection in billing/db.py:40"], scan_id=7)  # fmt: skip
