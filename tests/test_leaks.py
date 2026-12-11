@@ -199,3 +199,19 @@ def test_other_scanners_findings_never_quote_a_secret_gitleaks_found():
     other = bandit()
     leaks.scrub([ScannerRun("bandit", "ok", findings=[other])], set())
     assert other.evidence == before.evidence and other.fingerprint_text is None
+
+
+def test_a_secret_only_in_the_git_history_is_told_apart(tmp_path):
+    """A secret Gitleaks found in an older commit that the scanned files no longer hold
+    is marked for the AI's model: editing the file now would change nothing."""
+    tree = tmp_path / "t"
+    tree.mkdir()
+    (tree / "app.py").write_text('KEY = "-".join(parts)\n', encoding="utf-8")
+    (tree / "still.py").write_text('KEY = "' + "Zm9v" * 6 + '"\n', encoding="utf-8")
+    old = "a" * 40
+    doc = _doc(_result("app.py", 1, "s3cr3t" + "Pa55" * 4, commit=old),
+               _result("still.py", 1, "Zm9v" * 6, commit=old),
+               _result("deleted.py", 3, "Qm9v" * 6, commit=old),
+               _result("app.py", 1, "s3cr3t" + "Pa55" * 4))  # fmt: skip
+    assert leaks.history_only(doc, tree) == {(old, "app.py", 1), (old, "deleted.py", 3)}
+    assert leaks.history_only(doc, None) == set()

@@ -37,6 +37,7 @@ from scentry import (
     ai_providers,
     db,
     export,
+    factcheck,
     findings,
     hass_sync,
     logs,
@@ -186,6 +187,8 @@ class Answers:
     checks: dict = field(default_factory=dict)
     # By slot, when a model that turned down the last request it was sent is asked again.
     waits: dict = field(default_factory=dict)
+    # The shown answer's claims that don't match the findings (factcheck.check), a line each.
+    mismatches: list = field(default_factory=list)
 
     @property
     def set_up(self) -> set[int]:
@@ -227,11 +230,19 @@ def ai_answers(request: Request, session: Session, kind: str, subject_id: int | 
     saved = request.cookies.get(AI_COOKIE, "")
     pick = saved if saved in free or (saved == "all" and len(models) > 1 and free) else (
         free[0] if free else "")  # fmt: skip
+    mismatches: list[str] = []
+    if shown is not None and shown.status == "done" and shown.result:
+        subject = session.get(Finding if kind == "finding" else Scan, subject_id)
+        if subject is not None:
+            facts = (factcheck.for_finding(subject) if kind == "finding"
+                     else factcheck.for_scan(session, subject))  # fmt: skip
+            mismatches = factcheck.check(shown.result, facts)
     return Answers(notes, shown, ai_providers.names({n.slot: wrote(n) for n in notes}), models,
                    ai_providers.names({m.id: (m.model, m.provider) for m in models}), pick,
                    {m.id for m in models if ai.limit_reached(m, now)},
                    ai.agreement(notes) if kind == "finding" else None,
-                   waits={m.id: w for m in models if (w := ai.waiting(m, now))})  # fmt: skip
+                   waits={m.id: w for m in models if (w := ai.waiting(m, now))},
+                   mismatches=mismatches)  # fmt: skip
 
 
 def reviews_of(session: Session, scans) -> dict[int, tuple[str, str]]:

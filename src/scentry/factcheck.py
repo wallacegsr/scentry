@@ -1,0 +1,135 @@
+"""Checking a model's answer against what Scentry knows, so a slip shows on the page next
+to it: an advisory id the findings don't have, a package at a version the scan didn't
+find, a count of rules or a total of points that isn't the score's. Only claims that can
+be matched exactly are checked; the rest of an answer is left to the reader, as the page
+says ("It can be wrong")."""
+
+from __future__ import annotations
+
+import re
+from collections import Counter
+from dataclasses import dataclass, field
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from scentry import findings
+from scentry.models import Finding, Scan
+
+MAX_LINES = 6  # mismatches shown for one answer
+_ID = re.compile(r"\b(CVE-\d{4}-\d{4,}|GHSA(?:-[23456789cfghjmpqrvwx]{4}){3}|RUSTSEC-\d{4}-\d{4}"
+                 r"|PYSEC-\d{4}-\d+|GO-\d{4}-\d{4,}|OSV-\d{4}-\d+)\b", re.IGNORECASE)  # fmt: skip
+_AT = re.compile(r"Package '([^'@\s]{1,200}|@[^'@\s]{1,200})@([^'\s]{1,100})'")
+_PKG_VERSION = re.compile(r"(?<![\w/@.-])([A-Za-z][A-Za-z0-9_.-]{0,100})@(\d[\w.+-]{0,60})")
+_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7,
+          "eight": 8, "nine": 9, "ten": 10}  # fmt: skip
+_NUM = r"(\d+|" + "|".join(_WORDS) + ")"
+_SEV = r"(critical|high|medium|low)"
+# In figures only: "one high rule" is usually said of a part ("the code adds one high
+# rule"), a breakdown of the whole is written "2 critical rules (50 points), 3 high (30)".
+_RULES = re.compile(rf"\b(\d+) {_SEV}(?: rules?\b| \(\d+(?: points)?\))", re.IGNORECASE)
+_TOTAL = re.compile(r"(?:add(?:s|ing)? up to|deductions?(?: that)? (?:add up to|total|of)|"
+                    r"total(?:ling)?(?: of)?) (\d+)|(\d+) (?:deducted points|points in all|"
+                    r"points in total|points? (?:are |were )?(?:taken|deducted) off)",
+                    re.IGNORECASE)  # fmt: skip
+_SHARE = re.compile(r"(\d+) of the (\d+)")
+_DEPENDENCY_WORDS = re.compile(r"depend|crate|package|advisor|lockfile|third-party|librar",
+                               re.IGNORECASE)  # fmt: skip
+
+
+@dataclass
+class Facts:
+    ids: set[str] = field(default_factory=set)  # every rule and advisory id, upper case
+    versions: dict[str, set[str]] = field(default_factory=dict)  # package (lower) -> found
+    counts: Counter | None = None  # rules by the severity counted (a scan's)
+    total: int | None = None  # points taken off in all (a scan's)
+    from_deps: int | None = None  # of those, from vulnerable dependencies
+
+
+def _add(facts: Facts, f: Finding) -> None:
+    facts.ids.add(f.rule_id.upper())
+    for group in (f.vulns or {}).get("groups") or []:
+        facts.ids.update(str(i).upper() for i in group)
+    if m := _AT.search(f.message or ""):
+        facts.versions.setdefault(m[1].lower(), set()).add(m[2])
+
+
+def for_finding(f: Finding) -> Facts:
+    facts = Facts()
+    _add(facts, f)
+    return facts
+
+
+def for_scan(session: Session, scan: Scan) -> Facts:
+    """What a review of this scan is checked against: its findings (as scan_prompt gives
+    them) and, for a scored scan, the score's own counts."""
+    found = session.scalars(select(Finding).where(
+        Finding.target_id == scan.target_id, Finding.last_seen_scan_id == scan.id,
+        Finding.status != "fixed")).all()  # fmt: skip
+    facts = Facts()
+    for f in found:
+        _add(facts, f)
+    if scan.target.profile == "ha":
+        return facts
+    open_ = [f for f in found if f.status == "open"]
+    issues = findings.issues(open_)
+    facts.counts = Counter(i.counted for i in issues)
+    facts.total = sum(i.deduction for i in issues)
+    packaged = {(f.scanner, f.rule_id) for f in open_ if (f.vulns or {}).get("package")}
+    facts.from_deps = sum(i.deduction for i in issues if (i.scanner, i.rule_id) in packaged)
+    return facts
+
+
+def _text(value: Any) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [t for v in value.values() for t in _text(v)]
+    if isinstance(value, list):
+        return [t for v in value for t in _text(v)]
+    return []
+
+
+def _number(word: str) -> int:
+    return int(word) if word.isdigit() else _WORDS[word.lower()]
+
+
+def check(answer: Any, facts: Facts) -> list[str]:
+    """What in the answer doesn't match the facts, a line each (none when it all does)."""
+    out: list[str] = []
+
+    def say(line: str) -> None:
+        if line not in out:
+            out.append(line)
+
+    for text in _text(answer):
+        for m in _ID.finditer(text):
+            if m[1].upper() not in facts.ids:
+                say(f"It names {m[1]}, which isn't among the findings.")
+        for m in _PKG_VERSION.finditer(text):
+            seen = facts.versions.get(m[1].lower())
+            if seen and m[2] not in seen | {v.split("+")[0] for v in seen}:
+                say(f"It says {m[1]}@{m[2]}; the scan found {m[1]} at "
+                    f"{', '.join(sorted(seen))}.")  # fmt: skip
+        if facts.counts is not None:
+            for m in _RULES.finditer(text):
+                said, sev = _number(m[1]), m[2].lower()
+                if said != facts.counts.get(sev, 0):
+                    say(f"It says {said} {sev} rule{'s' if said != 1 else ''}; the score "
+                        f"counts {facts.counts.get(sev, 0)}.")  # fmt: skip
+        if facts.total is not None:
+            for m in _TOTAL.finditer(text):
+                said = int(m[1] or m[2])
+                # Near the real total, a slip in it; far below, a part's own (a package's).
+                if said != facts.total and abs(said - facts.total) <= max(10, facts.total // 5):
+                    say(f"It gives {said} points taken off in all; it's {facts.total}.")
+            for sentence in re.split(r"(?<=[.!?])\s", text):
+                if not _DEPENDENCY_WORDS.search(sentence) or facts.from_deps is None:
+                    continue
+                for m in _SHARE.finditer(sentence):
+                    part, whole = int(m[1]), int(m[2])
+                    if whole == facts.total and part != facts.from_deps:
+                        say(f"It says {part} of the {whole} points come from dependencies; "
+                            f"it's {facts.from_deps}.")  # fmt: skip
+    return out[:MAX_LINES]

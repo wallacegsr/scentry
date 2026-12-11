@@ -28,6 +28,32 @@ how the score is worked out and what it comes from, what you have suppressed, an
 noise is quieted by suppressing a rule in some files in Scentry, not with the
 repository's own ignore files.
 
+Some facts are worked out for the model, so it doesn't have to guess or add up:
+
+- **The totals:** points taken off by severity, how many of them come from vulnerable
+  dependencies and how many from the repository's own files, and, past 100, that the
+  score has stopped at 0.
+- **Each vulnerable dependency:** whether the project names it in its own manifest
+  (`Cargo.toml`, `package.json`, `pyproject.toml`, `requirements.txt`, `go.mod`...) or
+  only gets it through another package, and the lowest version that fixes its
+  advisories, from osv-scanner's report. Each advisory's id is given as its rule, so a
+  suggestion can name it.
+- **A secret only in the git history:** one Gitleaks found in an older commit that the
+  scanned files no longer hold. The model is told that editing the file changes nothing:
+  a real key needs revoking.
+- **Whose code it is,** said again just before the question, so someone else's
+  repository isn't called "your" code.
+- **Rule-specific notes:** unpinned actions that sign, publish or log in matter most;
+  a pinned cache action is no defence against cache poisoning.
+
+**Checking answers.** An answer is checked against the findings when it's shown. An
+advisory id the findings don't have, a package at a version the scan didn't find, a
+count of rules or a total of points that isn't the score's, or a share of points from
+dependencies that isn't the real one: each is listed under the answer, as **Doesn't
+match the findings**. Only claims that can be matched exactly are checked, and the
+figures are today's: a review written before a rescan or a change in how the score
+counts can show a difference it didn't have when written.
+
 When two answers agree that something is probably harmless, and each quotes the code
 that shows it, Scentry [suggests suppressing it](#suggestions): a finding, or a rule in
 some files. You accept or dismiss a suggestion; nothing is suppressed unasked.

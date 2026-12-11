@@ -164,7 +164,7 @@
 {# One model's note: its answer, or where its request stands. `check`: what the answer
    comes to against the findings now (app.Answers.checks): for a finding, whether its
    quote is in the code (none: it quotes nothing); for a scan, a line per noise item. #}
-{% macro ai_note(note, name, limited=false, set_up=true, check=none, can_suggest=false, wait=none) -%}
+{% macro ai_note(note, name, limited=false, set_up=true, check=none, can_suggest=false, wait=none, mismatches=none) -%}
 {% if note and note.status == "done" and note.result %}{% set r = note.result %}
 <div class="ai">
   <div class="ai-head"><span class="pill accent">{{ icon("spark", 14) }} {{ name }}</span>
@@ -184,6 +184,8 @@
     {%- if i.quote %}<div class="small quote"><span class="muted">Quoting:</span> <code>{{ i.quote }}</code></div>{% endif %}
     {%- if check and check[loop.index0] %}<div class="sub small">{{ check[loop.index0] }}</div>{% endif %}</li>{% endfor %}</ul>{% endif %}
   {% if r.advice %}<p><strong>What to do:</strong> {{ r.advice }}</p>{% endif %}
+  {% if mismatches %}<div class="small"><span class="pill warn">Doesn't match the findings</span>
+    <ul>{% for m in mismatches %}<li>{{ m }}</li>{% endfor %}</ul></div>{% endif %}
   {#- One line: answers keep their own line breaks (white-space: pre-line). -#}
   <p class="muted small">Written by {{ note.model }} {{ when(note.finished_at) }}, asked by {{ note.requested_by or "–" }}, from what the scanners recorded, which includes text from the scanned code. It can be wrong.</p>
 </div>
@@ -214,7 +216,8 @@
 </nav>
 {% endif %}
 {% if a.shown %}{{ ai_note(a.shown, a.names[a.shown.slot], a.shown.slot in a.limited, a.shown.slot in a.set_up,
-                         a.checks.get(a.shown.slot), can_suggest, a.waits.get(a.shown.slot)) }}{% endif %}
+                         a.checks.get(a.shown.slot), can_suggest, a.waits.get(a.shown.slot),
+                         a.mismatches) }}{% endif %}
 {% if a.pick %}
 <form method="post" action="{{ action }}" class="ask">
   {% if a.models|length > 1 %}

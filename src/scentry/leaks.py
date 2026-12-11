@@ -172,6 +172,40 @@ def blank(doc: dict, tree: Path | None, timeout: int) -> None:
         log.warning("secrets' lines not shown: %s", type(exc).__name__)
 
 
+def history_only(doc: Any, tree: Path | None) -> set[tuple[str, str, int]]:
+    """The (commit, file, line) of each secret Gitleaks found in a commit of the history
+    that the scanned files no longer hold: a key committed and later taken out. Read
+    before blank() takes the values out of the report. A secret still in the files, or
+    one that can't be checked, isn't listed."""
+    gone: set[tuple[str, str, int]] = set()
+    if tree is None:
+        return gone
+    current: dict[str, str | None] = {}
+    runs = doc.get("runs") if isinstance(doc, dict) else None
+    for run in runs if isinstance(runs, list) else []:
+        results = run.get("results") if isinstance(run, dict) else None
+        for result in results if isinstance(results, list) else []:
+            region = _region(result)
+            snippet = region.get("snippet") if region else None
+            secret = snippet.get("text") if isinstance(snippet, dict) else None
+            if not isinstance(secret, str) or not secret.strip():
+                continue
+            commit, file = _where(result, tree)
+            line = region.get("startLine") if region else None
+            if not commit or not file or not isinstance(line, int):
+                continue
+            if file not in current:
+                lines = _lines(tree, None, file, 0)
+                current[file] = "\n".join(lines) if lines is not None else None
+                if lines is None and not (tree / file).exists():
+                    current[file] = ""  # the file is gone too
+            text = current[file]
+            first = secret.split("\n")[0].removesuffix("\r")
+            if text is not None and first and first not in text:
+                gone.add((commit, file, line))
+    return gone
+
+
 def values(doc: Any) -> set[str]:
     """The secrets in a Gitleaks report, before blank() takes them out of it."""
     found = set()

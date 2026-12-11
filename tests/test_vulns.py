@@ -295,10 +295,52 @@ def test_an_unmaintained_crate_is_graded_low(tmp_path, settings, monkeypatch):
     assert run.state == "ok" and "unmaintained crate counts as a vulnerability" in run.detail
     assert {f.severity for f in run.findings} == {"medium"}
 
-    # No Rust advisory: osv-scanner isn't asked twice.
+    # No Rust advisory: the JSON report is still read, for the versions that fix them.
     plain = osv_sarif(tree, ("paramiko", ("CVE-2023-48795",), "5.9"))
     _, asked = _osv_run(tmp_path, settings, monkeypatch, plain, report)
-    assert asked == ["sarif"]
+    assert asked == ["sarif", "json"]
+
+
+def test_a_dependency_finding_says_what_fixes_it_and_whether_it_is_direct(
+        tmp_path, settings, monkeypatch):  # fmt: skip
+    """osv-scanner's JSON report gives the versions that fix each advisory: the lowest
+    above the one in use is kept. The project's own manifest says whether it names the
+    package itself, or only gets it through another one."""
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    (tree / "requirements.txt").write_text("# pinned\nparamiko==1.0.0\n-r more.txt\n")
+    found = osv_sarif(tree, ("paramiko", ("CVE-2023-48795", "GHSA-45x7-px36-x8w8"), "5.9"),
+                      ("cryptography", ("GHSA-2xpw-w6gg-jr37",), "7.5"),
+                      ("idna", ("PYSEC-2024-60",), "6.2"))  # fmt: skip
+    report = {"results": [{"packages": [
+        {"package": {"name": "paramiko", "version": "1.0.0"}, "vulnerabilities": [
+            {"id": "GHSA-45x7-px36-x8w8", "aliases": ["CVE-2023-48795"], "affected": [
+                {"package": {"name": "paramiko"}, "ranges": [{"events": [
+                    {"introduced": "0"}, {"fixed": "3.4.0"}, {"introduced": "0.9"},
+                    {"fixed": "0.9.5"}]}]},
+                {"package": {"name": "other"}, "ranges": [{"events": [{"fixed": "0.2"}]}]}]}]},
+        {"package": {"name": "cryptography"}, "vulnerabilities": [
+            {"id": "GHSA-2xpw-w6gg-jr37", "affected": [{"package": {"name": "cryptography"},
+             "ranges": [{"events": [{"fixed": "not a version!"}]}]}]}]},
+    ]}]}  # fmt: skip
+    run, _ = _osv_run(tmp_path, settings, monkeypatch, found, report)
+    by = {f.vulns["package"]: f.vulns for f in run.findings}
+    assert by["paramiko"]["fixed_in"] == "3.4.0" and by["paramiko"]["direct"] is True
+    assert by["cryptography"]["fixed_in"] is None and by["cryptography"]["direct"] is False
+    assert by["idna"]["fixed_in"] is None  # not in the JSON report
+    from scentry import deps
+
+    assert deps.version_key("1.10.0") > deps.version_key("1.9.3")
+    assert deps.version_key("2.0.0-rc1") < deps.version_key("2.0.0")
+    (tree / "Cargo.toml").write_text(
+        '[package]\nname = "app"\n[dependencies]\nzip = "0.6"\n'
+        'renamed = { package = "zstd_safe", version = "5" }\n'
+        '[target.\'cfg(unix)\'.dependencies]\nlibc = "0.2"\n')  # fmt: skip
+    names = deps.direct_names(tree, "Cargo.lock")
+    assert {"zip", "zstd-safe", "libc"} <= names and "renamed" not in names
+    assert deps.is_direct(names, "zstd_safe") and not deps.is_direct(names, "chrono")
+    assert deps.direct_names(tree, "unknown.lock") is None
+    assert deps.is_direct(None, "zip") is None
 
 
 def test_rustsec_marks():

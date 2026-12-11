@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from pathlib import Path
 from typing import Any
 
-from scentry import leaks, proc
+from scentry import deps, leaks, proc
 from scentry.models import SEVERITY_RANK
 from scentry.scanners.base import RawFinding, SarifScanner, ScanContext, ScannerRun
 
@@ -47,6 +48,7 @@ class Gitleaks(SarifScanner):
 
     def prepare(self, doc: Any, ctx: ScanContext) -> None:
         ctx.secrets |= leaks.values(doc)
+        ctx.history_only = leaks.history_only(doc, ctx.tree)
         leaks.blank(doc, ctx.tree, ctx.settings.scanner_timeout)
 
     def run(self, ctx: ScanContext) -> ScannerRun:
@@ -59,6 +61,10 @@ class Gitleaks(SarifScanner):
             # outside the git history (which has no id of Gitleaks') was told apart by it:
             # it still is, so a finding keeps its identity and its suppression.
             f.fingerprint_hint = f.fingerprint_hint or "REDACTED"
+            at = _COMMIT_IN.search(f.message or "")
+            if at and (at[1], f.file, f.line) in ctx.history_only:
+                # For the AI's model: not in the version scanned (ai.HISTORY_NOTE).
+                f.details = {**(f.details or {}), "history_only": True}
         if ctx.shallow and run.state == "ok":
             run.detail = "the latest commit's files only: older commits weren't fetched"
         return run
@@ -102,26 +108,46 @@ class OsvScanner(SarifScanner):
         for f in run.findings:
             pkg = (f.vulns or {}).get("package")
             f.fingerprint_hint = f"package={pkg}" if pkg else None
-        if run.state == "ok" and any(i.startswith("RUSTSEC-") for f in run.findings
-                                     for i in _ids(f)):  # fmt: skip
-            marks = self._marks(ctx)
-            if marks is None:
+        if run.state != "ok" or not run.findings:
+            return run
+        doc = self._json(ctx)
+        if any(i.startswith("RUSTSEC-") for f in run.findings for i in _ids(f)):
+            if doc is None:
                 run.detail = ("RustSec's notices couldn't be read: an unmaintained crate "
                               "counts as a vulnerability")  # fmt: skip
+            marks = informational(doc) if doc is not None else {}
             for f in run.findings:
-                unmaintained(f, marks or {})
+                unmaintained(f, marks)
+        found = deps.fixes(doc) if doc is not None else {}
+        direct: dict[str, set[str] | None] = {}
+        for f in run.findings:
+            pkg = (f.vulns or {}).get("package")
+            if not pkg or f.vulns is None:
+                continue
+            at = _AT.search(f.message or "")
+            current = at[2] if at and at[1] == pkg else None
+            f.vulns["fixed_in"] = deps.fixed_in(found, pkg, _ids(f), current)
+            if ctx.tree is not None and f.file:
+                if f.file not in direct:
+                    direct[f.file] = deps.direct_names(ctx.tree, f.file)
+                f.vulns["direct"] = deps.is_direct(direct[f.file], pkg)
         return run
 
-    def _marks(self, ctx: ScanContext) -> dict[str, str] | None:
-        """RustSec's mark on each advisory found (informational()), from osv-scanner's
-        JSON report; None if it couldn't be had."""
+    def _json(self, ctx: ScanContext) -> Any:
+        """osv-scanner's JSON report, for what its SARIF leaves out: RustSec's mark on each
+        advisory (informational()) and the versions that fix them (deps.fixes); None if it
+        couldn't be had."""
         out = ctx.out_dir / f"{self.name}.json"
         try:
             proc.run(self.command(ctx, out, "json"), cwd=ctx.tree,
                      timeout=ctx.settings.scanner_timeout)  # fmt: skip
-            return informational(json.loads(out.read_text("utf-8")))
+            return json.loads(out.read_text("utf-8"))
         except (subprocess.TimeoutExpired, OSError, ValueError):
             return None
+
+
+_COMMIT_IN = re.compile(r"at commit ([0-9a-f]{7,64})")
+_AT = re.compile(r"Package '([^'@\s]{1,200}|@[^'@\s]{1,200})@([^'\s]{1,100})'")
 
 
 def _ids(f: RawFinding) -> list[str]:

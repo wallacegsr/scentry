@@ -30,7 +30,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from scentry import ai_providers, db, findings, logs, readings, sarif
+from scentry import ai_providers, db, deps, findings, logs, readings, sarif
 from scentry.ai_providers import AiError, Provider, Retry
 from scentry.config import Settings, get_settings
 from scentry.models import (
@@ -102,6 +102,17 @@ def unpinned_note(actions: list[str]) -> str:
             "the cloud login or the publishing token, and can sign or ship a release users "
             "will trust. Name them. Never call unpinned actions noise while any is listed, "
             "even where the other ones are the platform's own (actions/...).")
+
+
+HISTORY_NOTE = ("This secret is only in the git history: the commit it was found in is "
+                "an older one, and the files scanned no longer hold it. Editing the file or "
+                "adding an ignore comment now changes nothing. If it was a real key, it "
+                "was public for as long as that commit was, so it needs revoking and "
+                "replacing; if it was made up, the finding can be suppressed in Scentry.")
+
+
+def history_count(found: list[Finding]) -> int:
+    return sum(1 for f in found if f.status == "open" and (f.details or {}).get("history_only"))
 
 
 CACHE_RULES = {"zizmor/cache-poisoning"}
@@ -206,12 +217,23 @@ author, avoid it).
 quote: the code your answer rests on, copied exactly from the Evidence above (not from \
 the message): a few words to a line, as written there. Empty if there is no evidence."""
 
+SCAN_WHOSE = {  # by kind(target), said again just before the question
+    "mine": "This is the user's own code: they can change it.",
+    "theirs": "This is someone else's repository: the user didn't write it and can't change "
+              "it, only decide whether to use it. Say \"the project\" or \"its CI\", "
+              "never \"your\" code or CI.",
+    "ha": "This is a Home Assistant add-on someone else wrote: the user decides whether to "
+          "install or keep it.",
+}
+
 SCAN_ASK = """Review this scan as a whole. The findings are listed by rule: one rule \
 may be found in many places, and costs the score once however many. Answer with:
 overview: how worrying the result is and why, in 2 to 5 sentences. Say what the score \
 comes from, as the material's breakdown shows it.
 priorities: up to 5 findings or rules to look at first, most important first; title \
-names the rule or finding as listed, why says what makes it matter.
+names the rule or finding as listed, why says what makes it matter. Rank a rule its \
+scanner rates low confidence below the confident ones unless the material confirms it. \
+Take the score's totals from the material as given; don't add them up again.
 noise: up to 5 rules or findings that are probably false positives or harmless here, \
 with why; empty if none stand out. A rule its scanner rates low confidence often flags \
 code that is fine, but judge it by the evidence. For a rule, also give scanner and rule \
@@ -221,7 +243,10 @@ exactly from the evidence of one of its examples (not from a message) that shows
 harmless. Leave scanner, rule, files and quote empty for a single finding.
 advice: what to do next, in 1 to 4 sentences. For their own code: the fixes that matter \
 most. For someone else's code or an add-on: whether it looks fine to use, install or \
-keep, or what to watch for. Scentry doesn't honour a repository's own ignore files, \
+keep, or what to watch for. For someone else's code, don't suggest suppressing a rule \
+just because its risk is theirs or acceptable: a suppression also hides any new place it \
+turns up, which is what is worth noticing in code you don't control; suppress only what \
+is harmless. Scentry doesn't honour a repository's own ignore files, \
 allowlists or ignore comments, so don't suggest those: to quiet a finding, or a rule in \
 some files, the person suppresses it in Scentry with a reason, and suppressed findings \
 don't count toward the score. When you suggest that, name the rule and the files, as a \
@@ -353,6 +378,33 @@ def _about(target: Target, ref: str | None) -> list[str]:
     return lines
 
 
+def _dependency_facts(found: list[Finding]) -> list[str]:
+    """What a vulnerable package's findings say beyond the advisories (deps.py): whether
+    the project names it itself, and the version that fixes them, if every one has one."""
+    vulns = [f.vulns or {} for f in found if (f.vulns or {}).get("package")]
+    if not vulns:
+        return []
+    lines = []
+    direct = {v.get("direct") for v in vulns} - {None}
+    if direct == {True}:
+        lines.append("The project names it in its own manifest: a direct dependency.")
+    elif direct == {False}:
+        lines.append("The project doesn't name it in its manifests: it comes in through "
+                     "another package (a transitive dependency).")  # fmt: skip
+    fixes = [v.get("fixed_in") for v in vulns if "fixed_in" in v]
+    have = [x for x in fixes if x]
+    if have and len(have) == len(fixes) == len(vulns):
+        lines.append(f"Fixed in: {clean(max(have, key=deps.version_key), 100)} or later "
+                     "(the lowest version that fixes every advisory listed).")  # fmt: skip
+    elif have:
+        named = ", ".join(sorted(set(have), key=deps.version_key))
+        lines.append(f"Fixed versions: {clean(named, 200)} ({len(have)} of {len(vulns)} "
+                     "advisories name one; the rest none).")  # fmt: skip
+    elif fixes:
+        lines.append("No advisory listed names a fixed version.")
+    return lines
+
+
 def _finding_lines(f: Finding, *, evidence: int) -> list[str]:
     where = f"{f.file}:{f.line}" if f.file and f.line else f.file or ""
     lines = [f"Finding: [{f.severity}] {clean(f.title, 300)}",
@@ -370,6 +422,7 @@ def _finding_lines(f: Finding, *, evidence: int) -> list[str]:
         ids = "; ".join(" = ".join(map(str, g)) for g in f.vulns["groups"])
         package = f.vulns.get("package")
         lines.append(f"Vulnerability ids: {clean((package + ': ' if package else '') + ids, 500)}")
+        lines.extend(_dependency_facts([f]))
     if f.status == "suppressed":
         lines.append(f"Suppressed by the user as {f.suppression_reason}: "
                      f"{clean(f.suppression_note, 300)}")  # fmt: skip
@@ -389,6 +442,8 @@ def finding_prompt(session: Session, f: Finding) -> tuple[str, dict]:
         material.append("Another finding already reports the same vulnerability.")
     if f.scanner == "gitleaks" and f.evidence:
         material.append(BLANKED_NOTE)
+    if history_count([f]):
+        material.append(HISTORY_NOTE)
     if actions := key_actions([f]):
         material.append(unpinned_note(actions))
     if note := cache_note([f]):
@@ -427,7 +482,8 @@ def scan_prompt(session: Session, scan: Scan) -> tuple[str, dict]:
         Finding.target_id == target.id, Finding.last_seen_scan_id == scan.id,
         Finding.status != "fixed").order_by(Finding.id)).all()  # fmt: skip
     material.extend(_by_rule(found, scored=target.profile != "ha"))
-    text = "<material>\n" + "\n".join(material) + "\n</material>\n\n" + SCAN_ASK
+    text = ("<material>\n" + "\n".join(material) + "\n</material>\n\n"
+            + SCAN_WHOSE[kind(target)] + "\n" + SCAN_ASK)  # fmt: skip
     return text, SCAN_SCHEMA
 
 
@@ -545,9 +601,14 @@ def _detailed(e: _Entry, *, scored: bool, examples: bool) -> list[str]:
                  + (f" ({clean(', '.join(versions[:3]), 200)})" if versions else ""),
                  f"{_vulns(len(e.issues))}, "
                  f"the worst {e.severity}{cost}",
-                 f"Named in: {clean(', '.join(sorted(files)[:FOLDERS]), 400)}"]  # fmt: skip
+                 f"Named in: {clean(', '.join(sorted(files)[:FOLDERS]), 400)}",
+                 # So a suppression can name them: each advisory is a rule of its own.
+                 f"Scanner: {clean(e.issues[0].scanner, 50)}; each advisory is a rule, by "
+                 "its id (the first one listed)"]  # fmt: skip
+        lines.extend(_dependency_facts(e.found))
         for issue in e.issues[:PACKAGE_VULNS]:
-            lines.append(f"- [{issue.severity}] {clean(issue.title, 200)}")
+            lines.append(f"- [{issue.severity}] {clean(issue.title, 200)} "
+                         f"(rule {clean(issue.rule_id, 100)})")
         if len(e.issues) > PACKAGE_VULNS:
             lines.append(f"- and {len(e.issues) - PACKAGE_VULNS} more")
         return lines
@@ -580,9 +641,12 @@ def _detailed(e: _Entry, *, scored: bool, examples: bool) -> list[str]:
 def _brief(e: _Entry) -> str:
     if e.package:
         files = sorted({f.file for f in e.found if f.file})
+        rules = ", ".join(clean(i.rule_id, 60) for i in e.issues[:PACKAGE_VULNS])
+        more = f" and {len(e.issues) - PACKAGE_VULNS} more" if len(e.issues) > PACKAGE_VULNS else ""
         return (f"- [{e.severity}] dependency {clean(e.package, 200)}: "
-                f"{_vulns(len(e.issues))}, in "
-                f"{clean(', '.join(files[:3]), 300)}")  # fmt: skip
+                f"{_vulns(len(e.issues))} ({e.issues[0].scanner}, rules {rules}{more}), in "
+                f"{clean(', '.join(files[:3]), 300)}"
+                + "".join(f" {x}" for x in _dependency_facts(e.found)))  # fmt: skip
     issue = e.issues[0]
     where = f", under {_folders(e.groups[0])}" if any(f.file for f in e.groups[0]) else ""
     sure = f", {c} confidence" if (c := _confidence(e.groups[0])) else ""
@@ -620,8 +684,25 @@ def _by_rule(found: list[Finding], *, scored: bool) -> list[str]:
             f"{_plural(rules[s], s + ' rule')}, {off[s]} points"
             for s in findings.DEDUCTIONS if rules[s])
             + f"; {sum(off.values())} in all.")  # fmt: skip
+        # Worked out here, so a review copies the totals instead of adding them up.
+        dep = {(i.scanner, i.rule_id) for i in issues
+               if any((f.vulns or {}).get("package")
+                      for f in by_rule.get((i.scanner, i.rule_id), []))}  # fmt: skip
+        from_deps = sum(i.deduction for i in issues if (i.scanner, i.rule_id) in dep)
+        own = sum(i.deduction for i in issues) - from_deps
+        lines.append(f"Of those: {from_deps} points from vulnerable dependencies, {own} from "
+                     "the repository's own files and settings.")  # fmt: skip
+        total = sum(i.deduction for i in issues)
+        if total > 100:
+            lines.append(f"The points taken off ({total}) are more than 100, so the score "
+                         "stops at 0: it says the list is long, not how long.")  # fmt: skip
     if any(f.scanner == "gitleaks" for f in found):
         lines.append(BLANKED_NOTE)
+    if n := history_count(open_):
+        lines.append(f"{_plural(n, 'secret')} of those found {'is' if n == 1 else 'are'} only "
+                     "in the git history: in an older commit, no longer in the files "
+                     "scanned. Revoke one if it was real; editing the files changes "
+                     "nothing.")  # fmt: skip
     if actions := key_actions(open_):
         lines.append(unpinned_note(actions))
     if note := cache_note(open_):

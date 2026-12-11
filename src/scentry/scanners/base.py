@@ -71,6 +71,8 @@ class ScanContext:
     # The secrets Gitleaks found, for as long as the scan runs: blanked wherever another
     # scanner's finding quotes one (leaks.scrub). Never stored.
     secrets: set[str] = field(default_factory=set)
+    # Gitleaks' (commit, file, line) of each secret only in the git history (leaks.history_only).
+    history_only: set[tuple[str, str, int]] = field(default_factory=set)
 
 
 class Scanner:

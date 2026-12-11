@@ -314,11 +314,14 @@ def test_the_review_is_on_the_targets_page(settings):
     with db.SessionLocal() as session:
         note = ai.note_for(session, "scan", sid)
         note.status, note.model, note.finished_at = "done", "claude-opus-5-5", utcnow()
-        note.result = {"overview": "Mostly fine.", "advice": "Keep it.", "noise": [],
+        note.result = {"overview": "Mostly fine. See RUSTSEC-2099-0001.", "advice": "Keep it.",
+                       "noise": [],
                        "priorities": [{"title": "Shell injection", "why": "It is real."}]}
         session.commit()
     page = client.get(f"/targets/{tid}", auth=auth).text
     assert "Mostly fine." in page and "Ask again" in page and 'http-equiv="refresh"' not in page
+    assert "Doesn't match the findings" in page
+    assert "It names RUSTSEC-2099-0001, which isn&#39;t among the findings." in page
     assert page.index('id="review"') < page.index('id="grade"') < page.index('id="recent"')
     assert 'id="findings"' not in page  # its own tab, with the scans
     assert "Mostly fine." not in client.get(f"/targets/{tid}?tab=findings", auth=auth).text
@@ -779,7 +782,10 @@ def test_a_scan_review_lists_findings_by_rule(session):
     # A package's vulnerabilities are one entry, after the code's.
     assert ("Vulnerable dependencies: 2 packages.\n\nDependency: remotion (remotion@4.0.286)\n"
             "2 known vulnerabilities, the worst critical; costs the score 50 points\n"
-            "Named in: package-lock.json\n- [critical] CVE-1: remote code execution") in text
+            "Named in: package-lock.json\n"
+            "Scanner: osv-scanner; each advisory is a rule, by its id (the first one listed)\n"
+            "- [critical] CVE-1: remote code execution (rule CVE-1)") in text
+    assert "Of those: 60 points from vulnerable dependencies" in text
     assert "Dependency: tar\n1 known vulnerability, the worst high" in text
     assert text.index("GCM") < text.index("Dependency: remotion") < text.index("Dependency: tar")
     assert text.count("Rule: [high] Generic API key") == 1
@@ -828,3 +834,27 @@ def test_the_model_is_told_a_pin_is_no_defence_against_cache_poisoning(session):
     assert ai.CACHE_NOTE in ai.finding_prompt(session, f)[0]
     f.status = "suppressed"
     assert ai.cache_note([f]) is None
+
+
+def test_a_scan_review_is_reminded_whose_code_it_is(session):
+    f = owned_finding(session)
+    scan = session.get(Scan, f.last_seen_scan_id)
+    text, _ = ai.scan_prompt(session, scan)
+    assert ai.SCAN_WHOSE["mine"] + "\n" + ai.SCAN_ASK in text
+    f.target.mine = False
+    text, _ = ai.scan_prompt(session, scan)
+    assert ai.SCAN_WHOSE["theirs"] in text and "never \"your\" code or CI" in text
+    assert "low confidence below the confident ones" in text
+    assert "a suppression also hides any new place" in text
+
+
+def test_a_secret_only_in_the_git_history_is_said_to_be(session):
+    f = owned_finding(session)
+    f.scanner, f.rule_id = "gitleaks", "generic-api-key"
+    f.details = {"history_only": True}
+    session.commit()
+    assert ai.HISTORY_NOTE in ai.finding_prompt(session, f)[0]
+    text, _ = ai.scan_prompt(session, session.get(Scan, f.last_seen_scan_id))
+    assert "1 secret of those found is only in the git history" in text
+    f.details = None
+    assert ai.HISTORY_NOTE not in ai.finding_prompt(session, f)[0]
