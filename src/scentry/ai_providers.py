@@ -230,7 +230,22 @@ def parse(text: str, schema: dict) -> dict[str, Any]:
     for key in ("priorities", "noise"):
         if key in result:
             result[key] = result[key][:5]
-    return result
+    return _tidy(result)
+
+
+def _tidy(value: Any) -> Any:
+    """A model's text without a closing brace left over from the JSON around it: Claude
+    has ended its advice "...keep the rest visible.}" (a "}" no "{" in the text opens)."""
+    if isinstance(value, dict):
+        return {k: _tidy(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_tidy(v) for v in value]
+    if isinstance(value, str):
+        text = value.rstrip()
+        while text.endswith("}") and text.count("}") > text.count("{"):
+            text = text[:-1].rstrip()
+        return text if text != value.rstrip() else value
+    return value
 
 
 def _cut(text: object, limit: int = 300) -> str:

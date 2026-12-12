@@ -783,3 +783,13 @@ def test_a_daily_quota_used_up_is_waited_out(tmp_path, monkeypatch):
         assert ai.run_once(session, gemini, s, state.wait_until) == "done"
         assert (note.status, state.used, state.wait_until) == ("done", 2, None)
         assert len(http.calls) == 2
+
+
+def test_a_brace_left_over_from_the_json_is_taken_off():
+    from scentry import ai_providers
+
+    schema = {"type": "object", "required": ["advice", "fix"],
+              "properties": {"advice": {"type": "string"}, "fix": {"type": "string"}}}
+    got = ai_providers.parse(json.dumps({"advice": "keep the rest visible.}",
+                                         "fix": "set {\"a\": 1}"}), schema)  # fmt: skip
+    assert got == {"advice": "keep the rest visible.", "fix": 'set {"a": 1}'}
