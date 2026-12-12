@@ -328,6 +328,11 @@ def test_a_dependency_finding_says_what_fixes_it_and_whether_it_is_direct(
     assert by["paramiko"]["fixed_in"] == "3.4.0" and by["paramiko"]["direct"] is True
     assert by["cryptography"]["fixed_in"] is None and by["cryptography"]["direct"] is False
     assert by["idna"]["fixed_in"] is None  # not in the JSON report
+    # Not in the requirements file, with no lockfile: osv-scanner worked it out, version
+    # and all. It counts a step lower, and the model is told so.
+    conf = {f.vulns["package"]: f.confidence for f in run.findings}
+    assert by["cryptography"]["resolved"] and conf["cryptography"] == "low"
+    assert "resolved" not in by["paramiko"] and conf["paramiko"] != "low"
     from scentry import deps
 
     assert deps.version_key("1.10.0") > deps.version_key("1.9.3")
@@ -340,6 +345,13 @@ def test_a_dependency_finding_says_what_fixes_it_and_whether_it_is_direct(
     assert {"zip", "zstd-safe", "libc"} <= names and "renamed" not in names
     assert deps.is_direct(names, "zstd_safe") and not deps.is_direct(names, "chrono")
     assert deps.direct_names(tree, "unknown.lock") is None
+    (tree / "requirements_runtime_manifest.txt").write_text("langchain==1.2.12\naiofiles>=25\n")
+    assert deps.direct_names(tree, "requirements_runtime_manifest.txt") == {"langchain",
+                                                                           "aiofiles"}
+    assert all(map(deps.is_requirements, ("requirements.txt", "requirements-dev.txt",
+                                          "dev-requirements.txt", "a/requirement.txt")))
+    assert not any(map(deps.is_requirements, ("prerequirements.txt", "requirements.in",
+                                              "notes.txt")))  # fmt: skip
     assert deps.is_direct(None, "zip") is None
 
 

@@ -406,7 +406,14 @@ def _dependency_facts(found: list[Finding]) -> list[str]:
         return []
     lines = []
     direct = {v.get("direct") for v in vulns} - {None}
-    if direct == {True}:
+    if any(v.get("resolved") for v in vulns):
+        lines.append("The project's requirements file doesn't name it, and there is no "
+                     "lockfile: osv-scanner worked out this indirect dependency and its "
+                     "version itself, from deps.dev. pip may well install another version, "
+                     "so the advisories may not apply; it counts a step lower. Say so, and "
+                     "that the installed version is worth checking, rather than treating "
+                     "it as certain.")  # fmt: skip
+    elif direct == {True}:
         lines.append("The project names it in its own manifest: a direct dependency.")
     elif direct == {False}:
         lines.append("The project doesn't name it in its manifests: it comes in through "

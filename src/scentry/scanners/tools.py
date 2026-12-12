@@ -131,6 +131,13 @@ class OsvScanner(SarifScanner):
                 if f.file not in direct:
                     direct[f.file] = deps.direct_names(ctx.tree, f.file)
                 f.vulns["direct"] = deps.is_direct(direct[f.file], pkg)
+                if f.vulns["direct"] is False and deps.is_requirements(f.file):
+                    # Not in the requirements file: osv-scanner worked it out, and its
+                    # version, from deps.dev, which needn't be what pip installs (it gave
+                    # one project requests 2.9.2, from 2016). Counted a step lower, as a
+                    # rule its scanner is unsure of is, and said so (ai._dependency_facts).
+                    f.vulns["resolved"] = True
+                    f.confidence = "low"
         return run
 
     def _json(self, ctx: ScanContext) -> Any:

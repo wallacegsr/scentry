@@ -145,7 +145,7 @@ def _names_in(path: Path) -> set[str]:
                     module = parts[1] if parts[0] == "require" and len(parts) > 2 else parts[0]
                     if "/" in module or "." in module:
                         names.add(module)
-        elif path.name == "requirements.txt":
+        elif is_requirements(path.name):
             for line in text.splitlines():
                 if not line.lstrip().startswith(("#", "-")) and (m := _REQUIREMENT.match(line)):
                     names.add(m[1])
@@ -161,10 +161,29 @@ def _names_in(path: Path) -> set[str]:
     return names
 
 
+_REQUIREMENTS_FILE = re.compile(r"(?:^|[._-])requirements?(?:[._-][\w.-]*)?\.txt$", re.IGNORECASE)
+
+
+def is_requirements(path: str) -> bool:
+    """A pip requirements file (requirements.txt, requirements-dev.txt,
+    requirements_runtime_manifest.txt, dev-requirements.txt): a list of what to install,
+    often with ranges, not the versions installed. Given no lockfile, osv-scanner works
+    out the rest of the dependencies and their versions itself (resolved())."""
+    return bool(_REQUIREMENTS_FILE.search(PurePosixPath(path).name))
+
+
 def direct_names(tree: Path, lockfile: str) -> set[str] | None:
     """The packages the project names itself in the manifests a lockfile belongs to (its
     folder's and those below it: a workspace's members), as _key()s; None when none can
-    be read."""
+    be read. A requirements file is its own manifest, read alone."""
+    if is_requirements(lockfile):
+        path = tree / lockfile
+        try:
+            if path.is_symlink() or not path.resolve().is_relative_to(tree.resolve()):
+                return None
+        except OSError:
+            return None
+        return {_key(n) for n in _names_in(path)} if path.is_file() else None
     kinds = _LOCK_KINDS.get(PurePosixPath(lockfile).name)
     if not kinds:
         return None

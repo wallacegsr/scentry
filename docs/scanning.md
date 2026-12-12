@@ -73,6 +73,15 @@ as vulnerabilities, so when it finds a Rust advisory it is asked again for its J
 report, which carries RustSec's mark. If that fails, they stay as reported, and the
 scan's page says so.
 
+A **requirements file without a lockfile** (`requirements.txt`, `requirements-dev.txt`,
+`requirements_runtime_manifest.txt`...) lists what to install, often as ranges, not
+what is installed. For the packages it doesn't name, osv-scanner works out the rest
+itself, versions included, from deps.dev. Those versions needn't be what pip installs:
+it gave one project `requests` 2.9.2, from 2016. So a vulnerability in a package the
+file doesn't name counts a step lower, like a rule its scanner is unsure of, and the
+AI's models are told the version is osv-scanner's guess. A lockfile, or a file made
+by `pip freeze`, gives the real versions.
+
 One vulnerability is one problem, whatever it is called. osv-scanner names it by its
 CVE, Barkley (for a repository that holds an HA integration) by its GHSA, in one finding
 per package; every alias either lists links the names. A finding that only repeats

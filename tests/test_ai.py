@@ -874,3 +874,12 @@ def test_a_request_waiting_for_a_model_it_may_no_longer_go_to_isnt_sent(session,
     note = ai.request(session, "finding", f.id, f.target_id, "admin")
     assert ai.run_once(session, provider(claude), settings) == "error"
     assert note.error == ai.KEPT_LOCAL and len(claude.calls) == 1
+
+
+def test_a_dependency_osv_scanner_worked_out_is_said_to_be_uncertain():
+    f = Finding(scanner="osv-scanner", rule_id="CVE-2018-18074", title="requests",
+                severity="high", vulns={"package": "requests", "direct": False,
+                                        "resolved": True, "fixed_in": "2.20.0"})  # fmt: skip
+    facts = ai._dependency_facts([f])
+    assert "osv-scanner worked out this indirect dependency" in facts[0]
+    assert facts[1].startswith("Fixed in: 2.20.0")
