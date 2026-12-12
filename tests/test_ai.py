@@ -883,3 +883,20 @@ def test_a_dependency_osv_scanner_worked_out_is_said_to_be_uncertain():
     facts = ai._dependency_facts([f])
     assert "osv-scanner worked out this indirect dependency" in facts[0]
     assert facts[1].startswith("Fixed in: 2.20.0")
+
+
+def test_an_auth_finding_is_read_by_what_its_code_does():
+    def found(evidence):
+        return Finding(scanner="barkley", rule_id="ha-auth-internals", title="Touches auth "
+                       "tokens", severity="high", status="open", evidence=evidence)  # fmt: skip
+
+    reads = [found("for token in user.refresh_tokens.values():"),
+             found("for provider in hass.auth.auth_providers:")]  # fmt: skip
+    note = ai.auth_note(reads)
+    assert "don't say it can take over accounts" in note
+    assert note.endswith("none shows a token's value, a key or a call that makes or revokes one.")
+    for power in ("value = token.token", "await hass.auth.async_create_refresh_token(user)",
+                  "hass.auth._store._users", "jwt = refresh.jwt_key"):  # fmt: skip
+        assert "1 of the 3 places found shows more" in ai.auth_note([*reads, found(power)])
+    other = Finding(scanner="semgrep", rule_id="other", title="t", severity="low", status="open")
+    assert ai.auth_note([other]) is None

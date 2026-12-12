@@ -44,7 +44,9 @@ Some facts are worked out for the model, so it doesn't have to guess or add up:
 - **Whose code it is,** said again just before the question, so someone else's
   repository isn't called "your" code.
 - **Rule-specific notes:** unpinned actions that sign, publish or log in matter most;
-  a pinned cache action is no defence against cache poisoning.
+  a pinned cache action is no defence against cache poisoning; and Barkley's *Touches
+  auth tokens* covers code that only reads about logins as well as code that makes or
+  revokes tokens, so the model is told which its evidence shows.
 
 **Checking answers.** An answer is checked against the findings when it's shown. An
 advisory id the findings don't have, a package at a version the scan didn't find, a

@@ -130,6 +130,45 @@ def cache_note(found: list[Finding]) -> str | None:
                              for f in found) else None  # fmt: skip
 
 
+AUTH_RULES = {"ha-auth-internals"}
+# What, in Home Assistant's auth API, does more than read about tokens and logins: a
+# token's own value, its signing key, the store and providers' secrets, making or
+# revoking tokens, users and logins.
+_AUTH_POWER = re.compile(
+    r"\.(?:token|jwt_key|access_token)\b(?!_)|async_(?:create|remove|validate)_"
+    r"|async_(?:link|update|activate|deactivate)_user|\._store\b|\.data\[|credentials\b"
+    r"|login_flow|async_get_or_create_credentials|async_add_auth|password",
+    re.IGNORECASE)  # fmt: skip
+
+
+def auth_note(found: list[Finding]) -> str | None:
+    """For Barkley's ha-auth-internals finding, whose message covers reading, minting and
+    revoking alike: what its evidence shows. Without this, a model takes the worst of the
+    message ("read, mint or revoke login tokens") as what the code does."""
+    hits = [f for f in found if f.rule_id in AUTH_RULES and f.status == "open"]
+    if not hits:
+        return None
+    power = [f for f in hits if _AUTH_POWER.search(f.evidence or "")]
+    lines = ("The rule \"Touches auth tokens\" (ha-auth-internals) is the same for code "
+             "that only reads about tokens and logins and for code that makes, revokes "
+             "or reads them: its message names all three. Go by each place's code. "
+             "Looping over a user's refresh_tokens, or over hass.auth.auth_providers, "
+             "gives objects whose id, type, client name and when they were made and last "
+             "used are details about logins, not the tokens themselves; a token's value "
+             "is its .token or .jwt_key, and making or revoking one calls "
+             "hass.auth.async_create_... or async_remove_.... Say which the code shows, "
+             "and where what it reads goes; don't say it can take over accounts, or make "
+             "or revoke tokens, unless a place shows such a call.")  # fmt: skip
+    if hits and not power:
+        lines += (f" Of the {_plural(len(hits), 'place')} found, none shows a token's "
+                  "value, a key or a call that makes or revokes one.")  # fmt: skip
+    elif power:
+        lines += (f" {len(power)} of the {_plural(len(hits), 'place')} found shows more "
+                  "than reading about logins: a token's value, a key, the auth store or a "
+                  "call that makes, checks or revokes something.")  # fmt: skip
+    return lines
+
+
 SYSTEM = """\
 You help the person running Scentry, a self-hosted security scanner, understand its \
 results. They scan their own code, and Home Assistant integrations and cards (from the \
@@ -475,6 +514,8 @@ def finding_prompt(session: Session, f: Finding) -> tuple[str, dict]:
         material.append(unpinned_note(actions))
     if note := cache_note([f]):
         material.append(note)
+    if note := auth_note([f]):
+        material.append(note)
     text = ("<material>\n" + "\n".join(material) + "\n</material>\n\n"
             + FINDING_ASK[kind(target)] + "\n" + FINDING_FIELDS)  # fmt: skip
     return text, FINDING_SCHEMA
@@ -733,6 +774,8 @@ def _by_rule(found: list[Finding], *, scored: bool) -> list[str]:
     if actions := key_actions(open_):
         lines.append(unpinned_note(actions))
     if note := cache_note(open_):
+        lines.append(note)
+    if note := auth_note(open_):
         lines.append(note)
     twins = sum(1 for f in open_ if f.same_as is not None)
     rules, packages = _entries(issues, by_rule)
