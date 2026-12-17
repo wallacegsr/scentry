@@ -5,7 +5,19 @@ from __future__ import annotations
 import datetime
 from typing import Any
 
-from sqlalchemy import JSON, ForeignKey, String, Text, UniqueConstraint, false, true
+from sqlalchemy import (
+    JSON,
+    ColumnElement,
+    ForeignKey,
+    String,
+    Text,
+    UniqueConstraint,
+    and_,
+    false,
+    or_,
+    true,
+)
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 PROFILES = ("owned", "ha")
@@ -126,8 +138,9 @@ class Scan(Base):
     # the top grade.
     complete: Mapped[bool] = mapped_column(default=False)
     # Profile "owned": the scan's score (0-100), its verdict the letter grade. Profile
-    # "ha": Barkley's capability score (what the code openly uses, not a judgment); the
-    # verdict is Barkley's dog words, from the readings.
+    # "ha": the verdict is Barkley's dog words, from the readings; the score its capability
+    # score (what the code openly uses, not a judgment), which it stopped giving with 0.15.1.
+    # Whether a scan has a result is `rated`, never the score.
     score: Mapped[int | None] = mapped_column(default=None)
     verdict: Mapped[str | None] = mapped_column(String(100), default=None)
     # Profile "ha": Barkley's Threat and Exposure readings (scentry/readings.py), what
@@ -166,6 +179,17 @@ class Scan(Base):
     plain: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
 
     target: Mapped[Target] = relationship(back_populates="scans")
+
+    @hybrid_property
+    def rated(self) -> bool:
+        """Done, with a result: a repository's score, or an app's report from Barkley (whose
+        readings may still be missing). Not so when Barkley failed."""
+        return self.status == "done" and (self.score is not None or self.report is not None)
+
+    @rated.inplace.expression
+    @classmethod
+    def _rated(cls) -> ColumnElement[bool]:
+        return and_(cls.status == "done", or_(cls.score.is_not(None), cls.report.is_not(None)))
 
     @property
     def headline(self) -> list[dict[str, Any]]:

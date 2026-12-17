@@ -147,12 +147,18 @@ def test_compare_runs_barkleys_offline_diff(tmp_path, monkeypatch):
     def fake_run(cmd, **kwargs):
         seen["cmd"] = cmd
         old, new = (json.loads(Path(p).read_text()) for p in cmd[2:4])
-        Path(cmd[-1]).write_text(json.dumps(diff(old, new)))
+        Path(cmd[-1]).write_text(json.dumps(
+            {**diff(old, new), "diff_version": seen.get("version", 1)}))  # fmt: skip
         return Result(0, "", "")
 
     monkeypatch.setattr("scentry.scanners.barkley.proc.run", fake_run)
     out = barkley.compare(report(90), report(60), tmp_path, 60)
     assert out["score"]["delta"] == -30
+    seen["version"] = 2  # since 0.15.1
+    assert barkley.compare(report(90), report(60), tmp_path, 60)["diff_version"] == 2
+    seen["version"] = 3
+    with pytest.raises(barkley.BarkleyError, match="comparison version 3"):
+        barkley.compare(report(90), report(60), tmp_path, 60)
     assert seen["cmd"][:2] == ["sniff-test", "diff"] and "--offline" in seen["cmd"]
 
     monkeypatch.setattr("scentry.scanners.barkley.proc.run",
@@ -525,6 +531,66 @@ def test_recheck_of_an_older_scan_leaves_the_findings(session, settings, compare
     # Barkley's readings for the re-checked report judge it, as a scan's do.
     assert (new.readings["exposure_level"], new.verdict) == ("high", "Needs a leash")
     assert [f.rule_id for f in session.scalars(select(Finding))] == ["dep-other"]
+
+
+# --- without a score (Barkley 0.15.1) ----------------------------------------------------
+
+
+class ScorelessBarkley(FakeBarkley):
+    """As Barkley answers since 0.15.1: a report of schema 2, and no score anywhere."""
+
+    def run(self, ctx):
+        got = super().run(ctx)
+        kept = {k: v for k, v in got.extra["report"].items() if k not in ("score", "verdict")}
+        got.extra.update(score=None, report={**kept, "schema_version": 2})
+        return got
+
+
+def test_scans_without_a_score_still_count(session, settings, rechecks, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from scentry import ai, hass_sync
+    from scentry.web.app import create_app
+
+    change = {"kind": "new_finding", "rank": 60, "group": "findings", "sign": "+",
+              "text": "a login-free page", "severity": "low", "finding_ids": []}  # fmt: skip
+    monkeypatch.setattr(barkley, "compare", lambda old, new, work, timeout: {
+        "diff_version": 2, "headline_rank": 40, "deprecated": {"score": None}, "warnings": [],
+        "summary": {}, "changes": [change]})  # fmt: skip
+    t = hacs(session, "1.0", "1.1")
+    reports = {"1.0": report(95), "1.1": report(70)}
+    installed = run(session, settings, t, "1.0", ScorelessBarkley(reports, {"1.0": 7}))
+    offered = run(session, settings, t, "1.1", ScorelessBarkley(reports))
+    for s in (installed, offered):
+        assert s.score is None and s.rated and notify.judged(s) and ai._judged(s)
+    assert offered.verdict == "Needs training"
+    assert offered.diff_from == installed.id  # the installed version's scan is found
+    item = notify.evaluate(session, offered, settings)  # and compared with in the message
+    assert "installed 1.0 rated Good Boy" in item.text and item.lines[-1].endswith("free page")
+
+    # Scanned, so the sync doesn't queue it again; a version Barkley failed on, it does.
+    later = utcnow() + DAY
+    assert hass_sync.needs_scan(session, t, "1.1", later) is False
+    failed = Scan(target_id=t.id, ref="1.2", status="done", finished_at=utcnow())
+    session.add(failed)
+    session.commit()
+    assert not failed.rated and hass_sync.needs_scan(session, t, "1.2", later) is True
+    assert set(session.scalars(updates._done(session, t.id))) == {installed, offered}
+
+    # A re-check gives a stored report, which still has a score: left out, like its scan's.
+    asked, answers = rechecks
+    answers.append(barkley.Recheck("changed", report=report(60, ("dep-vuln", "high")),
+                                   barkley_id=8))  # fmt: skip
+    assert updates.recheck_due(session, settings, later + DAY) is True and asked == [7]
+    new = session.scalars(select(Scan).where(Scan.kind == "recheck")).one()
+    assert (new.score, new.verdict, new.diff_from) == (None, "Needs a leash", installed.id)
+    assert notify.evaluate(session, new, settings).head == "New advisory"
+
+    client = TestClient(create_app(settings))
+    page = client.get(f"/scans/{offered.id}", auth=("admin", "pw")).text
+    assert "Exposure 1 → Exposure 3.5" in page and "a login-free page" in page
+    assert "apability score" not in page
+    assert "apability score" not in client.get(f"/targets/{t.id}", auth=("admin", "pw")).text
 
 
 def test_new_advisory_is_announced(session, settings):

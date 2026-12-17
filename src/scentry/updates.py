@@ -62,8 +62,7 @@ class _Work:
 
 
 def _done(session: Session, target_id: int):
-    return select(Scan).where(Scan.target_id == target_id, Scan.status == "done",
-                              Scan.score.is_not(None))  # fmt: skip
+    return select(Scan).where(Scan.target_id == target_id, Scan.rated)
 
 
 def _same_ref(ref: str | None):
@@ -227,7 +226,9 @@ def recheck(session: Session, base: Scan, settings: Settings,
         ref=base.ref, commit_sha=base.commit_sha, queued_at=now, started_at=now,
         finished_at=now,
         complete=base.complete and bool(report.get("complete")) and readings.valid(rd),
-        score=report.get("score"), verdict=readings.verdict(rd),
+        # Barkley's stored reports still have the score its scans no longer give (0.15.1).
+        score=report.get("score") if base.score is not None else None,
+        verdict=readings.verdict(rd),
         logic=barkley.logic_of(report) or base.logic,
         report=report, barkley_id=res.barkley_id, scanner_runs=[run.summary()],
         advisories_checked_at=now,

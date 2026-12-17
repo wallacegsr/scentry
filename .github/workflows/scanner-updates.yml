@@ -1,7 +1,8 @@
 # Every night: is a newer osv-scanner, Trivy, Gitleaks or Barkley out (for a week or more)?
 # If so, it opens a pull request that moves their pins (docker/update_scanners.py), or
-# brings the open one up to date. The other scanners are Python packages, which Dependabot
-# does. Nothing is merged or published here.
+# brings the open one up to date, after trying the new ones on a sample
+# (docker/try_scanners.py). The other scanners are Python packages, which Dependabot does.
+# Nothing is merged or published here.
 #
 # Needs the repository setting "Allow GitHub Actions to create and approve pull requests"
 # (Settings > Actions > General). Without it, the branch is pushed and the run fails with
@@ -57,11 +58,14 @@ jobs:
           fi
           git diff > "$RUNNER_TEMP/update/update.patch"
           echo "changed=true" >> "$GITHUB_OUTPUT"
-      # The stages that fetch, check and build the scanners, for this machine (amd64).
+      # The runner's image with them, for this machine (amd64), and a sample scanned with it
+      # the way the runner does: one whose report Scentry can't read is never proposed.
       - if: steps.find.outputs.changed == 'true'
         run: |
-          docker build --target gitleaks -f docker/Dockerfile .
-          docker build --target tools -f docker/Dockerfile .
+          docker build --target runner -t scentry-try -f docker/Dockerfile .
+          docker run --rm --cap-drop ALL --security-opt no-new-privileges -e GITHUB_ACTIONS \
+            -v "$PWD/docker/try_scanners.py:/try_scanners.py:ro" scentry-try \
+            python -I /try_scanners.py
       - if: steps.find.outputs.changed == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

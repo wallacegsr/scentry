@@ -6,7 +6,7 @@ name = "scentry-tool-barkley"
 version = "0"
 requires-python = "==3.14.*"
 dependencies = [
-    "ha-sniff-test @ git+https://github.com/SeriesOfTubez/ha-barkley@50fc47a354faf154d21eb2516971b4c1755ef6ca",
+    "ha-sniff-test @ git+https://github.com/ha-barkley/ha-barkley@50fc47a354faf154d21eb2516971b4c1755ef6ca",
     "hatchling>=1.25",  # its build backend: locked here, not fetched at build time
 ]
 

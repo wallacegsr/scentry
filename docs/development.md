@@ -28,6 +28,16 @@ with a link to open the pull request yourself. Close one without merging and tho
 versions aren't proposed again. `python3 docker/update_scanners.py` (Python 3.11 or newer)
 does the same to your working copy.
 
+When `scanner updates` fails with *Scentry can't use them as they are*, a new version has
+changed its report or its options, and the lines above say which. Nothing is proposed
+until Scentry is changed to read it. To try the scanners of an image yourself, with Docker:
+
+```bash
+docker build --target runner -t scentry-try -f docker/Dockerfile .
+docker run --rm -v "$PWD/docker/try_scanners.py:/try_scanners.py:ro" scentry-try \
+  python -I /try_scanners.py
+```
+
 **Changing a Python scanner's version by hand:** edit its pin in `docker/tools/<name>/pyproject.toml`,
 then `docker/tools/lock.sh <name>` (it locks in a Linux container with Docker, as the
 image is built); CI fails if a lock is out of date.

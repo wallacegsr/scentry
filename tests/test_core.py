@@ -537,12 +537,23 @@ def test_barkley_report_mapping(tmp_path, settings, monkeypatch):
     assert seen["cmd"][-1] == "--json"  # no store set
     assert run.extra["barkley_id"] is None
     assert seen["env"] == {"GITHUB_TOKEN": "pub"}
-    assert run.state == "ok" and run.extra["verdict"] == "BORK BORK BORK"
-    assert "context" not in run.extra["report"]
+    assert run.state == "ok" and run.extra["score"] == 35
+    assert "context" not in run.extra["report"] and "verdict" in run.extra["report"]
     assert run.findings[0].severity == "critical"
 
-    report["schema_version"] = 2
-    assert Barkley().run(ctx).state == "error"
+    # Since 0.15.1: the readings, worked out for a home network, in place of the score.
+    # Scentry keeps its own (Scan.readings), for the network Home Assistant is on.
+    old = report.pop("score")
+    report |= {"schema_version": 2, "verdict": {"key": "good_boy", "label": "Good Boy"},
+               "readings": {"threat_level": "none"}, "deprecated": {"score": old}, "touches": []}
+    run = Barkley().run(ctx)
+    assert run.state == "ok" and run.extra["score"] is None and len(run.findings) == 1
+    assert not {"context", "readings", "verdict", "deprecated"} & set(run.extra["report"])
+    assert run.extra["report"]["touches"] == []
+
+    report["schema_version"] = 3
+    run = Barkley().run(ctx)
+    assert (run.state, run.detail) == ("error", "unsupported report schema 3")
 
 
 LIMIT_MSG = ("couldn't get a sniff: GitHub's API limit is used up (60 requests/hour without\n"
@@ -723,10 +734,10 @@ def test_barkley_judges_an_app_by_its_readings(session, settings, monkeypatch):
                                                                      True)  # fmt: skip
     assert scan.readings["exposure_reasons"] == [
         "1 page opens without logging in to Home Assistant."]
-    # The finding in a test script Home Assistant never loads is left out, and counted.
+    # The finding in a file that never runs in Home Assistant is left out, and counted.
     assert [f.rule_id for f in target.findings] == ["ha-unauth-view"]
     (run,) = scan.scanner_runs
-    assert "1 finding in test scripts Home Assistant never loads, left out" in run["detail"]
+    assert "1 finding in files that never run in Home Assistant, left out" in run["detail"]
 
     # At home (the default), no --exposure: Barkley's own default, local.
     settings.ha_network = "home"

@@ -77,9 +77,15 @@ anything is published:
 - **[`scanner-updates.yml`](../.github/workflows/scanner-updates.yml)** does the scanners
   Dependabot can't, every night: osv-scanner, Trivy, Gitleaks and Barkley. It writes down
   a binary's sha256 only when the file, the publisher's checksums and GitHub's record of
-  it agree, and builds the image's scanner stages before it opens the pull request. The
-  job that downloads and builds can only read the repository; the one that opens the
-  pull request runs nothing it downloaded, and can change only the pins.
+  it agree. Before it opens the pull request, it builds the runner's image and scans a
+  small made-up project with it
+  ([`docker/try_scanners.py`](../docker/try_scanners.py)): a version whose report Scentry
+  can't read stops there. The job that downloads, builds and tries them can only read the
+  repository; the one that opens the pull request runs nothing it downloaded, and can
+  change only the pins.
+
+Any other pull request that changes the scanners, such as Dependabot's, gets the same
+trial in [`images.yml`](../.github/workflows/images.yml).
 
 Each published image is signed and carries a build provenance attestation:
 [checking one](install.md#checking-an-images-signature).

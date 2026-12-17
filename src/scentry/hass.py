@@ -7,7 +7,7 @@ token can do almost anything in HA. So the commands this client may send are fix
 code (`ALLOWED_COMMANDS`, `WATCH_SIGNALS`); nothing from a page, a scan or HA's own
 answers ever becomes a command. The token lives only in the hass-sync container.
 
-Commands, as Barkley (https://github.com/SeriesOfTubez/ha-barkley, MIT) found them in
+Commands, as Barkley (https://github.com/ha-barkley/ha-barkley, MIT) found them in
 Core's source: HA 2026.11+ ships the Marketplace in Core (`marketplace/...`); older HA
 with the HACS custom integration answers `hacs/repositories/list` with the same fields.
 """

@@ -109,7 +109,8 @@ def scan_dict(s: Scan, *, report: bool = True) -> dict[str, Any]:
         "started_at": _iso(s.started_at),
         "finished_at": _iso(s.finished_at),
         "complete": s.complete,
-        # Home Assistant: Barkley's capability score, and the dog words from its readings.
+        # Home Assistant: Barkley's capability score (none since its 0.15.1), and the dog
+        # words from its readings.
         "score": s.score,
         "verdict": s.verdict,
         "readings": s.readings,  # Barkley's Threat and Exposure (Home Assistant targets)
@@ -283,7 +284,7 @@ def sarif(session: Session, target: Target) -> dict[str, Any]:
         results.append(result)
     run: dict[str, Any] = {
         "tool": {"driver": {"name": "Scentry", "version": __version__,
-                            "informationUri": "https://github.com/SeriesOfTubez/ha-barkley",
+                            "informationUri": "https://github.com/ha-barkley/ha-barkley",
                             "rules": list(rules.values())}},
         "results": results,
         "properties": {"target": target.name, "source": target.source},

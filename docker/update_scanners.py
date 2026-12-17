@@ -77,8 +77,8 @@ BINARIES = (
 SOURCES = (
     Source("Gitleaks", "gitleaks/gitleaks", DOCKERFILE,
            r"^ARG GITLEAKS_VERSION=(\S+)$", r"^ARG GITLEAKS_COMMIT=(\S+)$"),
-    Source("Barkley", "SeriesOfTubez/ha-barkley", BARKLEY,
-           r"at an exact commit \(v([\d.]+)\)", r"SeriesOfTubez/ha-barkley@([0-9a-f]+)\""),
+    Source("Barkley", "ha-barkley/ha-barkley", BARKLEY,
+           r"at an exact commit \(v([\d.]+)\)", r"ha-barkley/ha-barkley@([0-9a-f]+)\""),
 )  # fmt: skip
 
 
@@ -215,8 +215,9 @@ def summary(changes: list[Change], problems: list[str]) -> str:
                      f"(https://github.com/{c.repo}/compare/v{c.old}...v{c.new}) |")  # fmt: skip
     lines += ["", "Each has been out for a week or more. The binaries' hashes match the "
               "publisher's checksums and GitHub's record of the files; the ones built from "
-              "source are pinned to their release's commit. The images' scanner stages were "
-              "built with these (amd64) before this was opened.",
+              "source are pinned to their release's commit. Before this was opened, the runner's "
+              "image was built with them (amd64), and Scentry scanned a sample with it and "
+              "read what each scanner said.",
               "", "A new version can find more, or less, than the one before. Merging this "
               "builds new images; pull them to use it."]  # fmt: skip
     if problems:

@@ -3,7 +3,7 @@
 # can't build through its agent).
 #   push to main  -> :latest and :sha-<commit>
 #   tag vX.Y.Z    -> :X.Y.Z and :X.Y
-# Pull requests, and any other branch it's started on, run the tests only.
+# Pull requests, and any other branch it's started on, run the tests and publish nothing.
 name: images
 
 on:
@@ -63,6 +63,34 @@ jobs:
           done
       - run: uv run --frozen ruff check .
       - run: uv run --frozen pytest -q -rs
+
+  # The tests don't have the scanners. A pull request that changes them (Dependabot's, say)
+  # gets the runner's image built, for this machine, and a sample scanned with it: a new
+  # version can change its report or its options. scanner-updates.yml does the same itself.
+  scanners:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2  # the pull request merged into main, and main before it
+      - id: changed
+        run: |
+          if git diff --quiet HEAD^1 HEAD -- docker/Dockerfile docker/tools \
+              docker/try_scanners.py src/scentry/scanners; then
+            echo "The scanners are as they were."
+          else
+            echo "scanners=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.changed.outputs.scanners == 'true'
+        run: |
+          docker build --target runner -t scentry-try -f docker/Dockerfile .
+          docker run --rm --cap-drop ALL --security-opt no-new-privileges -e GITHUB_ACTIONS \
+            -v "$PWD/docker/try_scanners.py:/try_scanners.py:ro" scentry-try \
+            python -I /try_scanners.py
 
   # amd64 and arm64 under one tag. Each image is signed with cosign, keyless: the
   # signature is bound to this workflow's GitHub identity, so there's no key to leak.

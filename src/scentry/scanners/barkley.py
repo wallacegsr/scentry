@@ -1,9 +1,9 @@
-"""Barkley (https://github.com/SeriesOfTubez/ha-barkley, MIT), the Home Assistant
+"""Barkley (https://github.com/ha-barkley/ha-barkley, MIT), the Home Assistant
 engine, driven through its `sniff-test` command line and JSON report.
 
 Two modes:
 - profile "ha": Barkley fetches owner/repo itself, at the version the Marketplace
-  would install, and its score and verdict are the scan's result.
+  would install, and its Threat and Exposure readings are the scan's result.
 - profile "owned": Barkley reads the cloned tree of a repository that contains a
   Home Assistant integration or card, and its findings join the others.
 
@@ -29,9 +29,14 @@ from scentry.readings import clean as clean_readings
 from scentry.readings import valid as valid_readings
 from scentry.scanners.base import RawFinding, ScanContext, Scanner, ScannerRun
 
-SUPPORTED_SCHEMA = 1
-SUPPORTED_DIFF = 1
+# 2 is what `scan -o` writes since 0.15.1: the readings in place of the 0-100 score. The
+# reports in its store, which a re-check gives, are still 1.
+SUPPORTED_SCHEMAS = (1, 2)
+SUPPORTED_DIFFS = (1, 2)  # 2, since 0.15.1: likewise
 _DROP = ("context", "ai_brief")  # bulky, and only useful to Barkley's own panel
+# In a report of schema 2, worked out for a home network: Scentry asks for them itself, for
+# the network Home Assistant is on, and keeps them on the scan (readings()).
+_WORKED_OUT = ("readings", "verdict", "deprecated")
 _STORED = re.compile(r"stored\s+as\s+scan\s+#(\d+)")
 
 
@@ -51,6 +56,12 @@ def rate_limit_reset(output: str, now: datetime.datetime) -> datetime.datetime |
     if at <= now:
         at += datetime.timedelta(days=1)
     return at + datetime.timedelta(minutes=1)
+
+
+def kept(report: dict) -> dict:
+    """What Scentry keeps of a report."""
+    drop = _DROP if report.get("schema_version") == 1 else _DROP + _WORKED_OUT
+    return {k: v for k, v in report.items() if k not in drop}
 
 
 def is_ha_repo(tree) -> bool:
@@ -98,20 +109,20 @@ class Barkley(Scanner):
                                   extra={"retry_at": until})  # fmt: skip
             tail = (res.stderr or res.stdout).strip()[-400:]
             return ScannerRun(self.name, "error", f"no report (exit {res.returncode}): {tail}")
-        if report.get("schema_version") != SUPPORTED_SCHEMA:
+        if report.get("schema_version") not in SUPPORTED_SCHEMAS:
             return ScannerRun(
                 self.name, "error", f"unsupported report schema {report.get('schema_version')!r}"
             )
         stored = _STORED.search(res.stderr or "") if store else None
         detail = f"sniff-test {(report.get('tool') or {}).get('version', '?')}"
         if tests := test_findings(report):
-            detail += (f"; {tests} finding{'s' if tests != 1 else ''} in test scripts Home "
-                       "Assistant never loads, left out")  # fmt: skip
+            detail += (f"; {tests} finding{'s' if tests != 1 else ''} in files that never run "
+                       "in Home Assistant, left out")  # fmt: skip
         unfinished = unfinished_checks(report)
-        kept = {k: v for k, v in report.items() if k not in _DROP}
+        keep = kept(report)
         rd = None
         if ctx.profile == "ha":  # the verdict on someone else's app
-            rd = readings(kept, ctx.out_dir, ctx.settings.scanner_timeout,
+            rd = readings(keep, ctx.out_dir, ctx.settings.scanner_timeout,
                           ctx.settings.ha_network)  # fmt: skip
             if not valid_readings(rd):
                 unfinished.append("readings (" + str((rd or {}).get("error") or
@@ -125,14 +136,13 @@ class Barkley(Scanner):
             findings=findings_of(report),
             extra={
                 "readings": rd,
-                "score": report.get("score"),
-                "verdict": (report.get("verdict") or {}).get("label"),
+                "score": report.get("score"),  # none since 0.15.1
                 "complete": bool(report.get("complete")),
                 "unfinished": unfinished,
                 "commit_sha": (report.get("target") or {}).get("commit_sha"),
                 "ref": (report.get("target") or {}).get("ref"),
-                "report": kept,
-                "plain": plain(kept, ctx.out_dir, ctx.settings.scanner_timeout),
+                "report": keep,
+                "plain": plain(keep, ctx.out_dir, ctx.settings.scanner_timeout),
                 "barkley_id": int(stored[1]) if stored else None,
             },
         )
@@ -146,7 +156,9 @@ def unfinished_checks(report: dict) -> list[str]:
             if isinstance(a, dict) and a.get("state") in ("error", "skipped")]  # fmt: skip
 
 
-TEST_CODE = "test-code"  # Barkley's tag for a finding in a test script HA never loads
+# Barkley's tag for a finding in a file that never runs in Home Assistant: a test script it
+# never loads, or (0.15.1) JavaScript a browser can't run.
+TEST_CODE = "test-code"
 
 
 def _is_test(f: dict) -> bool:
@@ -155,8 +167,8 @@ def _is_test(f: dict) -> bool:
 
 
 def findings_of(report: dict) -> list[RawFinding]:
-    """The report's findings, as the portal keeps them. Those in test scripts Home
-    Assistant never loads are left out: Barkley shows them apart and counts them nowhere."""
+    """The report's findings, as the portal keeps them. Those in files that never run in
+    Home Assistant are left out: Barkley shows them apart and counts them nowhere."""
     return [raw_finding(f) for f in report.get("findings") or []
             if isinstance(f, dict) and not _is_test(f)]  # fmt: skip
 
@@ -192,8 +204,9 @@ def compare(old: dict, new: dict, work: Path, timeout: int) -> dict:
     except (OSError, ValueError) as exc:
         tail = (res.stderr or res.stdout or "").strip()[-300:]
         raise BarkleyError(f"no comparison (exit {res.returncode}): {tail}") from exc
-    if not isinstance(result, dict) or result.get("diff_version") != SUPPORTED_DIFF:
-        raise BarkleyError(f"unsupported comparison version {result.get('diff_version')!r}")
+    if not isinstance(result, dict) or result.get("diff_version") not in SUPPORTED_DIFFS:
+        version = result.get("diff_version") if isinstance(result, dict) else None
+        raise BarkleyError(f"unsupported comparison version {version!r}")
     return result
 
 
@@ -226,10 +239,9 @@ def recheck(store: str, barkley_id: int, work: Path, timeout: int) -> Recheck:
     state = result.get("state")
     if state == "changed":
         report = result.get("report")
-        if not isinstance(report, dict) or report.get("schema_version") != SUPPORTED_SCHEMA:
+        if not isinstance(report, dict) or report.get("schema_version") not in SUPPORTED_SCHEMAS:
             return Recheck("error", "the re-checked report isn't one this version reads")
-        return Recheck("changed", report={k: v for k, v in report.items() if k not in _DROP},
-                       barkley_id=result.get("barkley_id"))  # fmt: skip
+        return Recheck("changed", report=kept(report), barkley_id=result.get("barkley_id"))
     if state == "same":
         return Recheck("same")
     return Recheck("error", sarif.clean(result.get("detail") or "unknown", 300))

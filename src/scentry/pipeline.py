@@ -124,8 +124,8 @@ def _score(session: Session, scan: Scan, runs: list[ScannerRun]) -> None:
         if barkley.extra.get("plain") is not None:
             scan.plain = barkley.extra["plain"]
     if scan.target.profile == "ha":
-        # Barkley's readings and score stand as they are; nothing here adjusts them. The
-        # verdict is its dog words, from the readings; the score is the capability score.
+        # Barkley's readings stand as they are; nothing here adjusts them. The verdict is its
+        # dog words, from the readings; the score its capability score, until 0.15.1.
         if barkley is None:
             scan.complete = False
             return

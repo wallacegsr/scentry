@@ -75,8 +75,8 @@ SCANNERS: dict[str, Info] = {
                    "https://bandit.readthedocs.io", ("pypi", "bandit"), ("bandit", "--version")),
     "barkley": Info("Barkley", "Home Assistant integrations and cards",
                     "Its checks are part of its version; advisories are asked of osv.dev",
-                    "https://github.com/SeriesOfTubez/ha-barkley",
-                    ("github", "SeriesOfTubez/ha-barkley")),
+                    "https://github.com/ha-barkley/ha-barkley",
+                    ("github", "ha-barkley/ha-barkley")),
 }  # fmt: skip
 
 

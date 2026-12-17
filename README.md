@@ -41,7 +41,7 @@ Marketplace (HACS) installs, and each update before you install it.
 | [Trivy](https://trivy.dev) | Dockerfile, compose, Kubernetes, Terraform misconfiguration | Repositories |
 | [zizmor](https://github.com/zizmorcore/zizmor) | GitHub Actions workflow weaknesses | Repositories with workflows |
 | [Bandit](https://bandit.readthedocs.io) | Python-specific issues | Repositories with Python |
-| [Barkley](https://github.com/SeriesOfTubez/ha-barkley) | Home Assistant: token exfiltration, dependencies resolved as HA installs them, malware heuristics, undeclared hosts, release and publisher history | HA integrations; a repository that holds one |
+| [Barkley](https://github.com/ha-barkley/ha-barkley) | Home Assistant: token exfiltration, dependencies resolved as HA installs them, malware heuristics, undeclared hosts, release and publisher history | HA integrations; a repository that holds one |
 
 - **Nothing scanned is ever run, built or installed.** The scanners run in a locked-down
   container that can reach only an allowlist of hosts, never your network.
@@ -102,7 +102,7 @@ Optional, each in a container of its own that holds only its own secret:
 
 ## Credits
 
-The Home Assistant checks are [Barkley](https://github.com/SeriesOfTubez/ha-barkley)
+The Home Assistant checks are [Barkley](https://github.com/ha-barkley/ha-barkley)
 (MIT), used unmodified: through its command line, and for the advisory re-check and the
 plain words (which have no command) its own `recheck` function and its panel's
 explanations, run by its own Python. An app's page, its cards and its diagram follow

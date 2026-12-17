@@ -1,7 +1,7 @@
 # Home Assistant
 
 Scentry judges a Home Assistant integration or card with
-[Barkley](https://github.com/SeriesOfTubez/ha-barkley). Connected to your Home
+[Barkley](https://github.com/ha-barkley/ha-barkley). Connected to your Home
 Assistant, it follows what the Marketplace (HACS) installs and offers.
 
 - [Connecting Home Assistant](#connecting-home-assistant)
@@ -77,16 +77,17 @@ An integration or card is judged by Barkley's two readings, not by one score:
 
 The words follow both: **BORK BORK BORK** (a threat found) and **Grrrrr** (a possible
 one) whatever the Exposure; with none, **Good Boy** (low Exposure), **Needs training**
-(medium) or **Needs a leash** (high). The page says why, in Barkley's words. Barkley's
-0–100 score is still shown, as the capability score: what the code openly uses (the
-network, files, other integrations' data), which describes the app and judges nothing.
+(medium) or **Needs a leash** (high). The page says why, in Barkley's words. Scans made
+with a Barkley before 0.15.1 also have its 0–100 capability score: what the code openly
+uses (the network, files, other integrations' data), which judges nothing. Barkley has
+dropped it since.
 
 `SCENTRY_HA_NETWORK` says where Home Assistant runs: `home` (the default), `shared` (a
 shared or work network, Exposure counts 1.25 times) or `internet` (reachable from
 outside through a port forward or a tunnel: 1.5 times, and a library vulnerability keeps
 its own severity, critical when CISA lists it as exploited, instead of medium at most).
-Findings in test scripts Home Assistant never loads are left out, as Barkley leaves them
-out of both readings.
+Findings in files that never run in Home Assistant (test scripts it never loads,
+JavaScript a browser can't run) are left out, as Barkley leaves them out of both readings.
 
 Barkley's checks have a key that changes when a newer Barkley would find something else.
 Two reports made with different checks (or another `SCENTRY_HA_NETWORK` exposure) are
@@ -120,10 +121,11 @@ habits are drawn from the stored report, so older scans show them straight away.
 ## What an update changes, and new advisories
 
 When an update is offered, its scan page shows **What changed since** the installed
-version: Barkley's comparison of the two reports (`sniff-test diff`), the changes that
-matter first (a new finding, a new host the code talks to, a package added, a new
-publisher), then a count of the rest. Every other Home Assistant scan is compared with
-the last scan of the version before it. Comparing reads two reports and fetches nothing.
+version, and how its result moved: Barkley's comparison of the two reports (`sniff-test
+diff`), the changes that matter first (a new finding, a new host the code talks to, a
+package added, a new publisher), then a count of the rest. Every other Home Assistant
+scan is compared with the last scan of the version before it. Comparing reads two
+reports and fetches nothing.
 
 A vulnerability published after a version was scanned would otherwise wait for next
 week's rescan. Once a day (`SCENTRY_RECHECK_HOURS`, 24) the runner, when it has nothing

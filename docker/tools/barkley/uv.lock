@@ -28,7 +28,7 @@ wheels = [
 [[package]]
 name = "ha-sniff-test"
 version = "0.15.0"
-source = { git = "https://github.com/SeriesOfTubez/ha-barkley?rev=50fc47a354faf154d21eb2516971b4c1755ef6ca#50fc47a354faf154d21eb2516971b4c1755ef6ca" }
+source = { git = "https://github.com/ha-barkley/ha-barkley?rev=50fc47a354faf154d21eb2516971b4c1755ef6ca#50fc47a354faf154d21eb2516971b4c1755ef6ca" }
 dependencies = [
     { name = "jsbeautifier" },
     { name = "pyyaml" },
@@ -162,7 +162,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "ha-sniff-test", git = "https://github.com/SeriesOfTubez/ha-barkley?rev=50fc47a354faf154d21eb2516971b4c1755ef6ca" },
+    { name = "ha-sniff-test", git = "https://github.com/ha-barkley/ha-barkley?rev=50fc47a354faf154d21eb2516971b4c1755ef6ca" },
     { name = "hatchling", specifier = ">=1.25" },
 ]
 

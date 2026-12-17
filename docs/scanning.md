@@ -18,7 +18,7 @@
 | [Trivy](https://trivy.dev) | Dockerfile, compose, Kubernetes, Terraform misconfiguration | Repositories |
 | [zizmor](https://github.com/zizmorcore/zizmor) | GitHub Actions workflow weaknesses | Repositories with workflows |
 | [Bandit](https://bandit.readthedocs.io) | Python-specific issues | Repositories with Python |
-| [Barkley](https://github.com/SeriesOfTubez/ha-barkley) | Home Assistant: token exfiltration, dependencies resolved as HA installs them, malware heuristics, undeclared hosts, release and publisher history | HA integrations; a repository that holds one |
+| [Barkley](https://github.com/ha-barkley/ha-barkley) | Home Assistant: token exfiltration, dependencies resolved as HA installs them, malware heuristics, undeclared hosts, release and publisher history | HA integrations; a repository that holds one |
 
 A repository that contains a Home Assistant integration gets both: the general
 scanners and the Home Assistant checks.
@@ -67,8 +67,9 @@ sends nothing about you or what you scan.
 
 It only looks. The scanners are part of the image, which is read-only, signed and tested
 as a whole, so a newer one comes with a newer image: every night GitHub looks for
-releases that are at least a week old and opens a pull request with their versions and
-hashes, the tests run on it, and merging it builds the images. Then
+releases that are at least a week old, scans a sample with them to see that Scentry still
+reads what they say, and opens a pull request with their versions and hashes. The tests
+run on it, and merging it builds the images. Then
 [pull them](install.md#upgrading). The week is for safety: a hijacked release is usually
 found and pulled by then.
 

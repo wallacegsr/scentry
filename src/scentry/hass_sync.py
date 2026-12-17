@@ -70,7 +70,7 @@ def needs_scan(session: Session, target: Target, version: str, now: datetime.dat
         return True
     if any(s.status in worker.ACTIVE for s in scans):
         return False
-    if any(s.status == "done" and s.score is not None for s in scans):
+    if any(s.rated for s in scans):
         return False
     last = scans[-1]
     waited = (last.finished_at or last.queued_at) + FAILED_RETRY <= now

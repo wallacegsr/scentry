@@ -9,8 +9,8 @@ Barkley rates a Home Assistant app with two readings instead of one score:
   high from 5.
 
 The dog words follow both: a threat decides them; with none, Good Boy needs low Exposure.
-Barkley's 0-100 score stays in its report as the capability score (what the code openly
-uses, not a judgment); Scentry keeps it in Scan.score and judges by the readings.
+Barkley's 0-100 score (the capability score: what the code openly uses, not a judgment)
+went from its reports with 0.15.1; Scentry kept it in Scan.score until then, for show.
 
 Barkley works the readings out itself (scanners/barkley_readings.py) and Scentry keeps
 them on the scan (Scan.readings). Their reasons are Barkley's fixed phrases with names of

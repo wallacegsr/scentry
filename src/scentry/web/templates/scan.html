@@ -75,7 +75,9 @@
   <div class="card-head">
     <h2>What changed since {% if base %}<a href="/scans/{{ base.id }}">{{ base.ref or "scan " ~ base.id }}</a>{% else %}scan {{ scan.diff_from }}{% endif %}</h2>
     {% if d.score and d.score.delta is number %}<span>Score {{ d.score["from"] }} → {{ d.score["to"] }}
-      <span class="{{ 'error-text' if d.score.delta < 0 else 'muted' }}">({{ "%+d"|format(d.score.delta) }})</span></span>{% endif %}
+      <span class="{{ 'error-text' if d.score.delta < 0 else 'muted' }}">({{ "%+d"|format(d.score.delta) }})</span></span>
+    {%- elif base %}{% set was, now_is = (base|shown).note, (scan|shown).note %}
+    {% if "no readings" not in (was, now_is) and was != now_is %}<span>{{ was }} → {{ now_is }}</span>{% endif %}{% endif %}
   </div>
   <div class="card-body">
     {% for w in d.warnings or [] %}<p class="muted small">Note: {{ w }}.</p>{% endfor %}

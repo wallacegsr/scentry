@@ -937,10 +937,10 @@ AUTO_CHOICES = ("off", "all", "1", "2", "3")
 
 
 def _judged(scan: Scan) -> bool:
-    """A finished scan with a result to review: a score, and for an app the readings."""
-    if scan.status != "done" or scan.score is None:
-        return False
-    return scan.target.profile != "ha" or readings.valid(scan.readings)
+    """A finished scan with a result to review: a score, or for an app the readings."""
+    if scan.target.profile == "ha":
+        return scan.status == "done" and readings.valid(scan.readings)
+    return scan.rated
 
 
 def _unchanged(session: Session, scan: Scan, before: Scan) -> bool:

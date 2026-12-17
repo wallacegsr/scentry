@@ -156,17 +156,16 @@ def _result(scan: Scan) -> str:
 
 
 def judged(scan: Scan) -> bool:
-    """A finished scan with a result to judge: a score, and for an app Barkley's readings."""
-    if scan.status != "done" or scan.score is None:
-        return False
-    return scan.target.profile != "ha" or readings.valid(scan.readings)
+    """A finished scan with a result to judge: a score, or for an app Barkley's readings."""
+    if scan.target.profile == "ha":
+        return scan.status == "done" and readings.valid(scan.readings)
+    return scan.rated
 
 
 def _scored(session: Session, target_id: int, *, ref: str | None = None,
             before: int | None = None) -> Scan | None:  # fmt: skip
     """The newest judged scan of a target (of one version, before another scan)."""
-    q = select(Scan).where(Scan.target_id == target_id, Scan.status == "done",
-                           Scan.score.is_not(None))  # fmt: skip
+    q = select(Scan).where(Scan.target_id == target_id, Scan.rated)
     if ref is not None:
         q = q.where(Scan.ref == ref)
     if before is not None:
@@ -188,7 +187,7 @@ def _reasons(scan: Scan) -> list[str]:
 
 def _barkley_lines(scan: Scan) -> list[str]:
     """Why Barkley reads this version so, then its worst findings (from Barkley's own
-    report; not those in test scripts Home Assistant never loads)."""
+    report; not those in files that never run in Home Assistant)."""
     lines = _reasons(scan)
     found = [f for f in (scan.report or {}).get("findings") or [] if isinstance(f, dict)
              and "test-code" not in (f.get("tags") if isinstance(f.get("tags"), list) else ())]
@@ -237,7 +236,7 @@ def _worse(new: Any, old: Any, rules: Rules) -> bool:
 def _rechecked(session: Session, scan: Scan, rules: Rules) -> Item | None:
     """Advisories asked again changed a version's result: said when it got worse."""
     base = session.get(Scan, scan.recheck_of) if scan.recheck_of else None
-    if base is None or base.score is None:
+    if base is None or not base.rated:
         return None
     bad = readings.announced(scan.readings, rules.exposure)
     was_bad = readings.announced(base.readings, rules.exposure)
