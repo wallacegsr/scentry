@@ -101,7 +101,7 @@ ARG TARGETARCH
 # own stage, above.
 ARG OSV_SCANNER_VERSION=2.7.1
 ARG TRIVY_VERSION=0.77.0
-# The Python tools (Semgrep, Bandit, zizmor, Barkley) are pinned in
+# The Python tools (Semgrep, Bandit, zizmor, Ruff, Barkley) are pinned in
 # docker/tools/<name>/, with everything they need in its uv.lock.
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]

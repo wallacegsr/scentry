@@ -152,7 +152,7 @@ def test_a_scanner_turned_off(session, settings, tmp_path):
                         ("barkley", "noise"): ("suppressed", "rule_turned_off"),
                         ("semgrep", "r"): ("open", None)}  # fmt: skip
     assert of(app)["barkley", "r"] == ("open", None)  # an app has no other scanner
-    assert scanner_state.turned_off(session) == {"barkley"}
+    assert scanner_state.turned_off(session) == {"barkley", "ruff"}  # Ruff: never turned on
 
     # It isn't run, so it doesn't say its findings are gone.
     barkley = next(s for s in PROFILE_SCANNERS["owned"] if s.name == "barkley")

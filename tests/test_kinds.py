@@ -298,7 +298,7 @@ def test_an_optional_scanner_runs_once_its_turned_on(session, settings, tmp_path
         run_scan(session, scan, settings)
         return [(r["name"], r["state"]) for r in scan.scanner_runs], scan.complete, scan.score
 
-    assert scanner_state.turned_off(session) == {"lint"}  # before any row is there too
+    assert "lint" in scanner_state.turned_off(session)  # before any row is there too
     assert scanned() == ([], True, 100)  # not listed, and nothing is missing
     assert scanner_state.rows(session)["lint"].off
     scanner_state.switch(session, "lint", False, "admin")
@@ -314,20 +314,20 @@ def test_an_optional_scanner_runs_once_its_turned_on(session, settings, tmp_path
 def test_the_scanners_page_offers_it(settings, lint):
     client = TestClient(create_app(settings), follow_redirects=False)
     page = client.get("/scanners", auth=AUTH).text
-    assert ">optional</span>" in page and '<span class="pill">off</span>' in page
+    assert page.count(">optional</span>") == page.count('<span class="pill">off</span>') == 2
     assert "An optional scanner is off until you turn it on here" in page
-    assert "7 on, 1 optional." in client.get("/system", auth=AUTH).text
+    assert "7 on, 2 optional." in client.get("/system", auth=AUTH).text
     assert client.post("/scanners/lint", data={"on": "on"}, auth=AUTH).status_code == 303
     page = client.get("/scanners", auth=AUTH).text
-    assert '<span class="pill">off</span>' not in page
-    assert "8 on." in client.get("/system", auth=AUTH).text
+    assert page.count('<span class="pill">off</span>') == 1  # Ruff
+    assert "8 on, 1 optional." in client.get("/system", auth=AUTH).text
     with db.SessionLocal() as session:
         assert session.get(ScannerState, "lint").changed_by == "admin"
 
 
 def test_every_scanner_describes_itself():
     assert {name for name, cls in SCANNERS.items() if cls.info and cls.info.title} == set(SCANNERS)
-    assert not any(info.optional for info in scanner_state.SCANNERS.values())  # none yet
+    assert [n for n, info in scanner_state.SCANNERS.items() if info.optional] == ["ruff"]
 
 
 # --- pages, exports and the AI's models ------------------------------------------------

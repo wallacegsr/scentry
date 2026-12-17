@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from scentry.scanners.barkley import Barkley
 from scentry.scanners.base import RawFinding, ScanContext, Scanner, ScannerRun, execute
-from scentry.scanners.tools import Bandit, Gitleaks, OsvScanner, Semgrep, Trivy, Zizmor
+from scentry.scanners.tools import Bandit, Gitleaks, OsvScanner, Ruff, Semgrep, Trivy, Zizmor
 
 PROFILE_SCANNERS: dict[str, tuple[type[Scanner], ...]] = {
     # Your own code: every general scanner, plus Barkley when the repository holds a
-    # Home Assistant integration or card.
-    "owned": (Semgrep, Gitleaks, OsvScanner, Trivy, Zizmor, Bandit, Barkley),
+    # Home Assistant integration or card. Ruff is off until it's turned on.
+    "owned": (Semgrep, Gitleaks, OsvScanner, Trivy, Zizmor, Bandit, Ruff, Barkley),
     # Someone else's Home Assistant integration or card: Barkley's verdict.
     "ha": (Barkley,),
 }

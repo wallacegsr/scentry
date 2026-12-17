@@ -41,6 +41,7 @@ Marketplace (HACS) installs, and each update before you install it.
 | [Trivy](https://trivy.dev) | Dockerfile, compose, Kubernetes, Terraform misconfiguration | Repositories |
 | [zizmor](https://github.com/zizmorcore/zizmor) | GitHub Actions workflow weaknesses | Repositories with workflows |
 | [Bandit](https://bandit.readthedocs.io) | Python-specific issues | Repositories with Python |
+| [Ruff](https://docs.astral.sh/ruff/) | Bugs in Python code, not style | Repositories with Python, [once it's turned on](docs/scanning.md#optional-scanners) |
 | [Barkley](https://github.com/ha-barkley/ha-barkley) | Home Assistant: token exfiltration, dependencies resolved as HA installs them, malware heuristics, undeclared hosts, release and publisher history | HA integrations; a repository that holds one |
 
 - **Nothing scanned is ever run, built or installed.** The scanners run in a locked-down

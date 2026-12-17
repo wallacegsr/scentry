@@ -294,3 +294,103 @@ class Bandit(SarifScanner):
         if not ctx.settings.honor_repo_ignores:
             cmd.append("--ignore-nosec")
         return cmd
+
+
+class Ruff(SarifScanner):
+    """Bugs in Python: code that fails when it's reached, or does something other than it
+    says. Optional. Its other rules, about style, are left out, as are the ones that
+    mostly flag code that's fine.
+
+    It reads every file as the newest Python: for an older one it would call names in
+    annotations undefined that aren't by the time they're looked up."""
+
+    name = executable = "ruff"
+    kind = "bug"
+    info = Info("Ruff", "Bugs in Python code, not style", "Part of its version",
+                "https://docs.astral.sh/ruff/", ("pypi", "ruff"), ("ruff", "--version"),
+                optional=True)  # fmt: skip
+    whole_lines = True
+
+    def applies(self, ctx: ScanContext) -> bool:
+        return _has(ctx.tree, "*.py")
+
+    def command(self, ctx: ScanContext, out: Path) -> list[str]:
+        cmd = ["ruff", "check", "--isolated", "--no-cache", "--exit-zero", "--quiet",
+               "--target-version", "py314", "--select", ",".join(RUFF_RULES),
+               "--per-file-ignores", _NOT_IN_TESTS, "--extend-exclude", "*.ipynb",
+               "--output-format", "sarif", "--output-file", str(out)]  # fmt: skip
+        if not ctx.settings.honor_repo_ignores:
+            # No inline comments that silence it, and files a .gitignore lists are read
+            # too. (Its own list of folders to skip stays: installed packages, caches.)
+            cmd += ["--ignore-noqa", "--no-respect-gitignore"]
+        return [*cmd, "."]
+
+    def prepare(self, doc: Any, ctx: ScanContext) -> None:
+        """Its rules' titles have blanks where a finding's details go ("Undefined name
+        `{name}`"), so a rule gets its name in words. Of its long Markdown description,
+        what it looks for and why is kept."""
+        for run in doc.get("runs") or []:
+            rules = run["tool"]["driver"].setdefault("rules", [])
+            for rule in rules:
+                name = str((rule.get("properties") or {}).get("name") or rule["id"])
+                rule["shortDescription"] = {"text": name.replace("-", " ").capitalize()}
+                about = str((rule.get("fullDescription") or {}).get("text") or "")
+                rule["fullDescription"] = {"text": _ruff_about(about)}
+            rules.append({"id": _NOT_PYTHON, "shortDescription": {"text": "Not valid Python"},
+                          "fullDescription": {"text": "Python can't load this file: there's a "
+                                              "mistake in it, it's written for Python 2, or "
+                                              "it's a template for one."}})  # fmt: skip
+
+    def read(self, text: str, ctx: ScanContext) -> list[RawFinding]:
+        """Once per file for a name that's undefined all through it (one put there as it
+        runs, say), and for a file that isn't Python as it stands (a template, Python 2)."""
+        found, seen = [], set()
+        for f in super().read(text, ctx):
+            once = {"F821": (f.file, f.message), _NOT_PYTHON: (f.file, None)}.get(f.rule_id)
+            if once is None or once not in seen:
+                seen.add(once)
+                found.append(f)
+        return found
+
+    def rate(self, f: RawFinding) -> None:
+        f.severity = RUFF_RULES.get(f.rule_id, "medium")
+
+
+def _ruff_about(markdown: str) -> str:
+    """The first two parts of a rule's description, without headings, examples, links and
+    the line breaks inside its paragraphs."""
+    markdown = re.sub(r"^```.*?^```$", "", markdown, flags=re.MULTILINE | re.DOTALL)
+    parts = re.split(r"^## (.+)\n", markdown, flags=re.MULTILINE)[1:]
+    said = [text.strip() for title, text in zip(parts[::2], parts[1::2], strict=False)
+            if title.strip() in ("What it does", "Why is this bad?")]  # fmt: skip
+    text = re.sub(r"\[([^\]\n]+)\](?:\[[^\]\n]*\]|\([^)\n]*\))", r"\1", "\n\n".join(said))
+    text = re.sub(r"\[(`[^`\n]+`)\]", r"\1", text)
+    return re.sub(r"(?<!\n)\n(?![\n\s*-])", " ", text)
+
+
+_NOT_PYTHON = "invalid-syntax"  # always reported, whatever is selected
+# Ruff's rules that Scentry asks for, each with its severity: Ruff has none, and calls
+# everything an error.
+RUFF_RULES = {code: severity for severity, codes in {
+    # Fails when it's reached, or keeps the file from loading.
+    "high": """F404 F407 F501 F502 F503 F505 F506 F507 F508 F509 F521 F524 F525 F621 F622
+        F701 F702 F704 F706 F707 F821 F823 F901 B016 PLE0115 PLE0117 PLE0118 PLE0241 PLE0643
+        PLE1132 PLE1142 PLE1300 PLE1307 PLE1507 PLE1700 RUF016""",
+    # Does something other than it says, or stalls an event loop.
+    "medium": """F402 F406 F601 F602 F631 F632 F633 F634 F811 F822
+        ASYNC100 ASYNC105 ASYNC210 ASYNC212 ASYNC220 ASYNC221 ASYNC222 ASYNC250 ASYNC251
+        B002 B003 B004 B005 B006 B012 B015 B020 B022 B023 B025 B029 B030 B031 B032 B035 B039
+        G101 INT001 INT002 INT003 PIE794 PLE0116 PLE0303 PLE0304 PLE0305 PLE0307 PLE0308
+        PLE0309 PLE0604 PLE1205 PLE1206 PLE1310 PLE1519 PLE1520 PLR1708 PLW0129 PLW0133
+        PLW0177 PLW0245 PLW0406 PLW0711 PLW1501 PLW1507 PLW2101 RUF006 RUF008 RUF009 RUF024
+        RUF026 RUF030 RUF032 RUF034 RUF040 RUF049 RUF060 RUF064 SIM107 SIM220 SIM221 SIM222
+        SIM223 T100 YTT101 YTT102 YTT103 YTT201 YTT203 YTT204 YTT301 YTT302 YTT303""",
+    # Worth tidying: usually harmless, now and then a slip.
+    "low": """F504 F522 F523 F841 F842 ASYNC230 ASYNC240 B018 B019 B033 PLE0704 PLW0127
+        W605""",
+}.items() for code in codes.split()}  # fmt: skip
+# In tests, names are redefined for pytest's fixtures, a stalled event loop holds up
+# nobody, and an expression by itself is there to raise.
+_NOT_IN_TESTS = ",".join(
+    f"{files}:{rule}" for files in ("test_*.py", "*_test.py", "conftest.py", "**/tests/**")
+    for rule in ("F811", "ASYNC", "B018"))  # fmt: skip

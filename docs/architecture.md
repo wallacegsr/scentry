@@ -59,8 +59,8 @@ Everything is pinned:
 - Every scanner's version. The release binaries (osv-scanner, Trivy) are in
   `docker/Dockerfile`, each checked against a sha256. Gitleaks is built there from
   its release commit with a current Go, because its own binaries are built with an
-  old one. The Python ones (Semgrep, Bandit, zizmor, Barkley) are in
-  `docker/tools/<name>/`, each with a `uv.lock` that pins everything it needs, every
+  old one. The Python ones (Semgrep, Bandit, zizmor, Ruff, Barkley) are
+  in `docker/tools/<name>/`, each with a `uv.lock` that pins everything it needs, every
   file checked against its recorded hash, and each in its own environment. They install
   from wheels only, except Barkley, which isn't on PyPI: it is built from an exact
   commit, with a locked build backend. They run on Python 3.13, as Scentry does, except

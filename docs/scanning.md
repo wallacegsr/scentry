@@ -20,6 +20,7 @@
 | [Trivy](https://trivy.dev) | Dockerfile, compose, Kubernetes, Terraform misconfiguration | Repositories |
 | [zizmor](https://github.com/zizmorcore/zizmor) | GitHub Actions workflow weaknesses | Repositories with workflows |
 | [Bandit](https://bandit.readthedocs.io) | Python-specific issues | Repositories with Python |
+| [Ruff](https://docs.astral.sh/ruff/) | [Bugs in Python code](#ruff), not style | Repositories with Python, once it's turned on |
 | [Barkley](https://github.com/ha-barkley/ha-barkley) | Home Assistant: token exfiltration, dependencies resolved as HA installs them, malware heuristics, undeclared hosts, release and publisher history | HA integrations; a repository that holds one |
 
 A repository that contains a Home Assistant integration gets both: the general
@@ -53,11 +54,38 @@ The scanners to choose from are the ones built into the image.
 ## Optional scanners
 
 A scanner can come with Scentry switched off, marked **optional** on the Scanners page,
-for what not everyone wants (a linter, say). None of today's is. Until you turn one on it
+for what not everyone wants. [Ruff](#ruff) is the only one today. Until you turn one on it
 isn't run, scans don't list it, and they're complete without it. Once on, it runs at each
 repository's next scan, like the others, and its first results there are
 [announced as one line](notifications.md#whats-announced-of-a-repository) rather than as
 so many new findings. Turned off again, it goes as any scanner does.
+
+### Ruff
+
+Ruff reads Python for bugs: names that don't exist, formatting that fails, a default list
+shared between calls, a background task that can vanish half done, a slow call that
+holds up everything else in async code. They count as [bugs](#security-bugs-and-code-quality),
+so they cost a quarter of what a security problem does, and you're only notified of them if
+you ask.
+
+It has about a thousand rules, most of them about style. Scentry asks for 140, and
+gives each a severity, as Ruff calls everything an error:
+
+- **High:** the code fails when it's reached, or the file doesn't load.
+- **Medium:** it does something other than it says, or stalls async code.
+- **Low:** usually harmless, now and then a slip, such as a variable that's never used.
+
+In tests, three checks are left out that mean little there: names defined again (pytest's
+fixtures do that), slow calls in async code, and expressions that do nothing. A name that's
+undefined all through a file is one finding for that file, and so is a file that isn't
+valid Python, such as a template. Code is read as the newest Python. Installed packages
+kept in a repository (`node_modules`, `site-packages`, `.venv`...) and notebooks aren't
+read.
+
+It isn't run on Home Assistant apps, which are Barkley's. To check one, add its repository
+as a target.
+
+### When a scanner goes away
 
 If a later version of Scentry no longer has a scanner, its open findings in your
 repositories are suppressed as *scanner removed* when the runner starts, as nothing would
@@ -72,7 +100,7 @@ What a scanner finds comes from its version, and for some from data fetched as i
 | Semgrep | Rules from semgrep.dev, for each scan |
 | OSV-Scanner, Barkley | Advisories from osv.dev, for each scan |
 | Trivy | Its checks, downloaded again as they get old |
-| Gitleaks, zizmor, Bandit, and Barkley's own checks | Part of the version |
+| Gitleaks, zizmor, Bandit, Ruff, and Barkley's own checks | Part of the version |
 
 So advisories and Semgrep's rules are always current, and the rest is as new as the
 scanner. The **Scanners** page shows the version of each in your runner and the newest
@@ -97,8 +125,8 @@ found and pulled by then.
   finish and why, and so does the log.
 - **A repository can't hide code from the scanners.** In-repo ignore and config files
   (in any folder, for the scanners that read them there) and inline `nosemgrep`,
-  `nosec`, `gitleaks:allow` and zizmor ignore comments aren't honoured, and zizmor
-  reads workflows a `.gitignore` lists, unless you switch that on
+  `nosec`, `gitleaks:allow`, `noqa` and zizmor ignore comments aren't honoured, and zizmor
+  and Ruff read files a `.gitignore` lists, unless you switch that on
   (`SCENTRY_HONOR_REPO_IGNORES`). Trivy's inline `trivy:ignore` comments are the
   exception: it has no switch for them. Suppress a finding in the portal instead: it
   needs a reason and comes back for review after 90 days by default.
@@ -172,10 +200,10 @@ Findings tab can show one kind by itself, the lists of repositories count bugs a
 the exports and the AI models are told. A bug and a security problem on the same line are
 two things to fix, and cost points each.
 
-Today only Semgrep has such findings: a few of its rules are about correctness,
-performance or Python versions, as their names say (`python.lang.compatibility...`).
-Linters call nearly everything an error, so what isn't security is medium at most, unless
-Scentry rates a rule higher, or you do.
+[Ruff](#ruff) finds only bugs. A few of Semgrep's rules aren't about security either, but
+about correctness, performance or Python versions, as their names say
+(`python.lang.compatibility...`). Linters call nearly everything an error, so what isn't
+security is medium at most, unless Scentry rates a rule higher, or you do.
 
 ## When a repository is scanned
 
