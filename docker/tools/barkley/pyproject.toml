@@ -1,12 +1,12 @@
 # Barkley (published as ha-sniff-test), for docker/Dockerfile. It isn't on PyPI: built
-# from its repository at an exact commit (v0.15.0), with the build backend from uv.lock.
+# from its repository at an exact commit (v0.15.1), with the build backend from uv.lock.
 # Python 3.14, which Barkley needs: the image has it beside the 3.13 everything else uses.
 [project]
 name = "scentry-tool-barkley"
 version = "0"
 requires-python = "==3.14.*"
 dependencies = [
-    "ha-sniff-test @ git+https://github.com/ha-barkley/ha-barkley@50fc47a354faf154d21eb2516971b4c1755ef6ca",
+    "ha-sniff-test @ git+https://github.com/ha-barkley/ha-barkley@b670615a8b59f3f4bd1f202e77e1fa31bb02594e",
     "hatchling>=1.25",  # its build backend: locked here, not fetched at build time
 ]
 

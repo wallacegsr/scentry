@@ -100,7 +100,7 @@ ARG TARGETARCH
 # docker/update_scanners.py does (each night, as a pull request). gitleaks is built in its
 # own stage, above.
 ARG OSV_SCANNER_VERSION=2.7.1
-ARG TRIVY_VERSION=0.76.2
+ARG TRIVY_VERSION=0.77.0
 # The Python tools (Semgrep, Bandit, zizmor, Barkley) are pinned in
 # docker/tools/<name>/, with everything they need in its uv.lock.
 
@@ -115,10 +115,10 @@ RUN set -eu; \
     case "${TARGETARCH}" in \
       amd64) tv_arch=64bit; \
         osv_sha=fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8; \
-        tv_sha=bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf ;; \
+        tv_sha=c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6 ;; \
       arm64) tv_arch=ARM64; \
         osv_sha=983d22fbad9724514e3fcc6acc83b5fa64c5ffa6b0d9f510028f22c1b223ff81; \
-        tv_sha=ab9d51f86e6a5fb936f605faff6b593ac51bc378fff4d3e8b9d58358b9c367c3 ;; \
+        tv_sha=fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595 ;; \
       *) echo "unsupported architecture '${TARGETARCH}'"; exit 1 ;; \
     esac; \
     get() { curl -fsSL --retry 3 --retry-all-errors --retry-delay 3 -o "$1" "$2"; \
