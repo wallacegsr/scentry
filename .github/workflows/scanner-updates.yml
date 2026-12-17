@@ -61,9 +61,13 @@ jobs:
       # The runner's image with them, for this machine (amd64), and a sample scanned with it
       # the way the runner does: one whose report Scentry can't read is never proposed.
       - if: steps.find.outputs.changed == 'true'
+        run: docker build --target runner -t scentry-try -f docker/Dockerfile .
+      - if: steps.find.outputs.changed == 'true'
+        env:  # can only read this public repository; for the API's limit
+          SCENTRY_PUBLIC_GITHUB_TOKEN: ${{ github.token }}
         run: |
-          docker build --target runner -t scentry-try -f docker/Dockerfile .
-          docker run --rm --cap-drop ALL --security-opt no-new-privileges -e GITHUB_ACTIONS \
+          docker run --rm --cap-drop ALL --security-opt no-new-privileges \
+            -e GITHUB_ACTIONS -e SCENTRY_PUBLIC_GITHUB_TOKEN \
             -v "$PWD/docker/try_scanners.py:/try_scanners.py:ro" scentry-try \
             python -I /try_scanners.py
       - if: steps.find.outputs.changed == 'true'

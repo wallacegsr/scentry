@@ -555,6 +555,14 @@ def test_barkley_report_mapping(tmp_path, settings, monkeypatch):
     run = Barkley().run(ctx)
     assert (run.state, run.detail) == ("error", "unsupported report schema 3")
 
+    # A repository's own code is already here, but Barkley still asks GitHub about Home
+    # Assistant's releases: the token that lifts the limit goes along, and no other.
+    ctx = ScanContext(settings.model_copy(update={
+        "public_github_token": "pub", "git_tokens": {"github.com": "private"}}), "owned",
+        "https://github.com/o/r", None, tmp_path, tmp_path)  # fmt: skip
+    Barkley().run(ctx)
+    assert seen["cmd"][2] == str(tmp_path) and seen["env"] == {"GITHUB_TOKEN": "pub"}
+
 
 LIMIT_MSG = ("couldn't get a sniff: GitHub's API limit is used up (60 requests/hour without\n"
              "a token); it resets at 16:14 UTC. A GitHub token raises it to 5,000/hour")

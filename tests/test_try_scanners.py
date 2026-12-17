@@ -3,6 +3,7 @@ without them: what it makes of the sample, and that it says so when one can't be
 
 from __future__ import annotations
 
+import datetime
 import importlib.util
 import json
 import re
@@ -11,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from scentry.models import Scan
 from scentry.scanners import PROFILE_SCANNERS, barkley
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -55,6 +57,12 @@ def test_scanners_that_cant_be_used_are_named(tried, monkeypatch, capsys):
     assert tried.main() == 1
     out = capsys.readouterr().out
     assert "::error::bandit: skipped" in out and "barkley" not in out
+
+
+def test_githubs_limit_is_not_blamed_on_a_scanner(tried):
+    waiting = Scan(status="queued", not_before=datetime.datetime(2026, 12, 17, 3, 35))
+    assert tried.unfinished(waiting).startswith("GitHub's API limit is used up until 03:35 UTC")
+    assert tried.unfinished(Scan(status="failed", error="no disk")) == "no disk"
 
 
 def test_new_versions_are_tried_before_they_are_proposed():

@@ -34,8 +34,8 @@ class Settings(BaseSettings):
     # --- fetching ----------------------------------------------------------------
     # {"github.com": "<token>"}: a token is only ever sent to the host it is keyed by.
     git_tokens: dict[str, str] = Field(default_factory=dict)
-    # Optional token with no scopes, used only to lift GitHub's API rate limit when
-    # scanning public Home Assistant repositories.
+    # Optional token with no scopes, used only to lift GitHub's API rate limit for Barkley:
+    # it fetches public Home Assistant repositories, and asks for Home Assistant's releases.
     public_github_token: str = ""
     allow_local_paths: bool = False
     clone_timeout: int = 300

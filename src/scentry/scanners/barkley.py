@@ -79,14 +79,15 @@ class Barkley(Scanner):
 
     def run(self, ctx: ScanContext) -> ScannerRun:
         out = ctx.out_dir / "barkley.json"
-        env = {}
+        # For an integration it asks GitHub which Home Assistant is the newest, also when the
+        # code is a repository's, already here.
+        token = ctx.settings.public_github_token
+        env = {"GITHUB_TOKEN": token} if token else {}
         store = ""
         if ctx.profile == "ha":
             cmd = ["sniff-test", "scan", ctx.source]
             if ctx.ref:
                 cmd += ["--ref", ctx.ref]
-            if ctx.settings.public_github_token:
-                env["GITHUB_TOKEN"] = ctx.settings.public_github_token
             store = ctx.settings.barkley_store
         else:
             cmd = ["sniff-test", "scan", str(ctx.tree)]

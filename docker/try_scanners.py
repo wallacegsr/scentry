@@ -9,7 +9,9 @@ pull request that changes the scanners:
         python -I /try_scanners.py
 
 It asks osv.dev, semgrep.dev and the others what a scan asks them, so it needs the network.
-Names given as arguments try those scanners alone. Exits 1 when one can't be used.
+Barkley asks GitHub too, whose limit without a token is soon used up from a shared address:
+with one in SCENTRY_PUBLIC_GITHUB_TOKEN, add -e SCENTRY_PUBLIC_GITHUB_TOKEN. Names given as
+arguments try those scanners alone. Exits 1 when one can't be used.
 """
 
 from __future__ import annotations
@@ -24,7 +26,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from scentry import db, readings
+from scentry import db, proc, readings
 from scentry.config import Settings
 from scentry.models import Scan, Target, utcnow
 from scentry.pipeline import run_scan
@@ -113,13 +115,21 @@ def scanned(session, settings: Settings, profile: str, source: Path, names: set[
     return scan
 
 
+def unfinished(scan: Scan) -> str:
+    """Why a scan has no result."""
+    if scan.status == "queued":  # the runner would wait, and scan again
+        return (f"GitHub's API limit is used up until {scan.not_before:%H:%M} UTC. That says "
+                "nothing about the scanners: try again then, or with a token")  # fmt: skip
+    return scan.error or "; ".join(r["detail"] for r in scan.scanner_runs or [])
+
+
 def try_repo(session, settings: Settings, tmp: Path, names: set[str]) -> list[str]:
     """Every scanner reads the repository, and finds something in it."""
     source = write(tmp / "repo", repo_files())
     commit(source)
     scan = scanned(session, settings, "owned", source, names)
     if scan.status != "done":
-        return [f"the repository's scan failed: {scan.error}"]
+        return [f"the repository's scan didn't finish: {unfinished(scan)}"]
     problems = []
     for run in scan.scanner_runs:
         print(f"  {run['name']}: {run['state']}, {run['findings']} findings. {run['detail']}")
@@ -146,8 +156,7 @@ def try_app(session, settings: Settings, tmp: Path) -> list[str]:
             print(f"  an app: {run['name']} {run['state']}, {run['findings']} findings. "
                   f"{run['detail']}")  # fmt: skip
         if scan.status != "done" or not scan.rated or not scan.complete:
-            what = scan.error or "; ".join(r["detail"] for r in scan.scanner_runs or [])
-            problems.append(f"barkley: an app's scan isn't complete: {what}")
+            problems.append(f"barkley: an app's scan isn't complete: {unfinished(scan)}")
     if problems:
         return problems
     said = readings.summary(new.readings)
@@ -190,6 +199,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Try the installed scanners on a sample.")
     parser.add_argument("scanners", nargs="*", choices=[[], *every], help="only these")
     names = set(parser.parse_args().scanners or every)
+    proc.keep_secrets_from_children()  # the token, as the runner does
     with tempfile.TemporaryDirectory(prefix="try-") as folder:
         tmp = Path(folder)
         (tmp / "work").mkdir()
