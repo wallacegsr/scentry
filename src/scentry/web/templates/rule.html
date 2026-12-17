@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import icon, sev, when %}
+{% from "_macros.html" import icon, kind_pill, sev, when %}
 {% block title %}{{ r.rule_id }} · Rules · Scentry{% endblock %}
 {% block main %}
 {% set s = r.setting %}
@@ -9,6 +9,7 @@
   <div>
     <div class="headline">{% if r.reported %}{{ sev(s.severity if s and s.severity else r.reported) }}{% endif %}
       {%- if s and s.off %} <span class="pill warn">turned off</span>{% endif %}
+      {%- if r.kind != "security" %} {{ kind_pill(r.kind) }}{% endif %}
       {%- if r.confidence %} <span class="pill">{{ r.confidence }} confidence</span>{% endif %}</div>
     <h1>{{ r.title }}</h1>
     <div class="meta"><span>{{ r.scanner }}</span><span class="mono">{{ r.rule_id }}</span></div>
@@ -29,7 +30,8 @@
           <option value="">As {{ r.scanner }} reports it{% if r.reported %} ({{ r.reported }}){% endif %}</option>
           {% for v in severities %}<option value="{{ v }}" {% if form.severity == v %}selected{% endif %}>{{ v|capitalize }}</option>{% endfor %}
         </select>
-        <span class="hint">What its findings count as in the grade, and in notifications, from now on.</span></label>
+        <span class="hint">What its findings count as in the grade, and in notifications, from now on.
+          {%- if r.kind == "bug" %} A bug costs a quarter of its severity's points.{% elif r.kind == "quality" %} Code quality costs nothing, whatever its severity.{% endif %}</span></label>
       <label class="check"><input type="checkbox" name="off" value="on" {% if form.off %}checked{% endif %}>
         Turn it off: suppress its findings in every repository, now and as scans find them</label>
       <label class="field">Why <input name="note" value="{{ form.note }}" maxlength="2000">

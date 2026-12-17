@@ -259,7 +259,8 @@ def test_my_code_threshold_per_target(session, settings):
 def test_rules_record_the_defaults_for_the_portal(settings):
     settings.notify_exposure = "medium"
     assert notify.Rules.defaults(settings).as_dict() == {
-        "exposure": "medium", "min_severity": "high", "clean_updates": False, "failures": True}
+        "exposure": "medium", "min_severity": "high", "clean_updates": False, "failures": True,
+        "bugs": False}  # fmt: skip
 
 
 def test_collect_marks_quiet_and_stale_and_waits_for_busy_targets(session, settings):

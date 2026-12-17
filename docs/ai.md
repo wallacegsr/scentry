@@ -12,7 +12,8 @@ Optional. Set up a model and two buttons appear, named after it:
 
 Nothing is sent until someone presses one, or a new scan is
 [reviewed on its own](#reviewing-each-new-scan). The model is then sent what the
-scanners recorded: titles, rule ids, messages, file paths, vulnerability ids, how sure
+scanners recorded: titles, rule ids, messages, file paths, vulnerability ids, whether
+it's about security, a bug or code quality, how sure
 the scanner is of its rule, the verdict, and the short excerpts of code kept as evidence
 (a few lines each). Never a checkout, a token or a password. A secret Gitleaks found
 is blanked in every finding, not only its own: a password another scanner flags too

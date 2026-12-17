@@ -13,6 +13,10 @@ PROFILE_SCANNERS: dict[str, tuple[type[Scanner], ...]] = {
     # Someone else's Home Assistant integration or card: Barkley's verdict.
     "ha": (Barkley,),
 }
+# Every scanner of this Scentry, by name.
+SCANNERS: dict[str, type[Scanner]] = {
+    cls.name: cls for classes in PROFILE_SCANNERS.values() for cls in classes
+}
 
 
 def scanners_for(profile: str) -> list[Scanner]:
@@ -20,6 +24,6 @@ def scanners_for(profile: str) -> list[Scanner]:
 
 
 __all__ = [
-    "PROFILE_SCANNERS", "RawFinding", "ScanContext", "Scanner", "ScannerRun",
+    "PROFILE_SCANNERS", "SCANNERS", "RawFinding", "ScanContext", "Scanner", "ScannerRun",
     "execute", "scanners_for",
 ]  # fmt: skip

@@ -194,3 +194,30 @@ def test_going_back_from_prompts_and_scanners(engine):
                                                 "accepted_risk": "suppressed"}  # fmt: skip
         command.upgrade(cfg, "head")
     assert _drift(engine) == []
+
+
+def test_going_back_from_bugs_beside_security(engine):
+    """What a removed scanner's going suppressed opens again: nothing older would."""
+    from alembic import command
+
+    db.migrate(engine)
+    with Session(engine) as session:
+        t = Target(name="app", profile="owned", source="/nowhere")
+        session.add(t)
+        session.flush()
+        for n, why in enumerate(("scanner_removed", "accepted_risk")):
+            session.add(Finding(target_id=t.id, fingerprint=str(n), scanner="gone", rule_id="r",
+                                title=why, severity="low", status="suppressed",
+                                suppression_reason=why))  # fmt: skip
+        session.commit()
+    cfg = db._config()
+    with engine.begin() as conn:
+        cfg.attributes["connection"] = conn
+        command.downgrade(cfg, "0025")
+        rows = conn.execute(text("SELECT title, status FROM findings")).all()
+        assert dict(tuple(r) for r in rows) == {"scanner_removed": "open",
+                                                "accepted_risk": "suppressed"}  # fmt: skip
+        command.upgrade(cfg, "head")
+        kinds = conn.execute(text("SELECT DISTINCT kind FROM findings")).scalars().all()
+        assert kinds == ["security"]
+    assert _drift(engine) == []

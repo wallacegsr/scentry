@@ -1,4 +1,5 @@
-"""The general-purpose scanners, all SARIF command-line tools."""
+"""The general-purpose scanners, all SARIF command-line tools. To add one, see
+docs/development.md."""
 
 from __future__ import annotations
 
@@ -10,7 +11,14 @@ from typing import Any
 
 from scentry import deps, leaks, proc
 from scentry.models import SEVERITY_RANK
-from scentry.scanners.base import RawFinding, SarifScanner, ScanContext, ScannerRun
+from scentry.scanners.base import (
+    Info,
+    RawFinding,
+    SarifScanner,
+    ScanContext,
+    ScannerRun,
+    not_security,
+)
 
 
 def _has(tree: Path | None, pattern: str) -> bool:
@@ -18,9 +26,14 @@ def _has(tree: Path | None, pattern: str) -> bool:
 
 
 class Semgrep(SarifScanner):
-    """SAST across most languages."""
+    """SAST across most languages. A few of its rules aren't about security: its report
+    doesn't say so, but their ids do (python.lang.compatibility.python37...), where a
+    security rule has a tag that says it is one."""
 
     name = executable = "semgrep"
+    info = Info("Semgrep", "Insecure code patterns, most languages",
+                "Fetched from semgrep.dev for each scan", "https://semgrep.dev",
+                ("pypi", "semgrep"), ("semgrep", "--version"))  # fmt: skip
     # Its match can stop short of what decides it: an Android activity's excerpt ends
     # at its MAIN action, a line before the LAUNCHER category that makes it the app's
     # entry point, which must be exported.
@@ -35,6 +48,21 @@ class Semgrep(SarifScanner):
             cmd.append("--disable-nosem")
         return [*cmd, "."]
 
+    def rate(self, f: RawFinding) -> None:
+        parts = f.rule_id.split(".")[:-1]
+        if "security" in f.tags or "security" in parts:
+            return
+        if kind := next((_SEMGREP_KINDS[p] for p in parts if p in _SEMGREP_KINDS), None):
+            not_security(f, kind)
+
+
+# The categories in Semgrep's rule ids, other than security.
+_SEMGREP_KINDS = {
+    "correctness": "bug", "performance": "bug", "caching": "bug",
+    "best-practice": "quality", "maintainability": "quality",
+    "compatibility": "quality", "portability": "quality",
+}  # fmt: skip
+
 
 class Gitleaks(SarifScanner):
     """Secrets, through the whole git history when there is one. A repository fetched as
@@ -44,6 +72,11 @@ class Gitleaks(SarifScanner):
     keeps (leaks.blank) and never kept itself. The report file is removed once read."""
 
     name = executable = "gitleaks"
+    info = Info("Gitleaks", "Secrets, through the git history", "Part of its version",
+                "https://github.com/gitleaks/gitleaks",
+                ("github", "gitleaks/gitleaks"), ("gitleaks", "version"),
+                "With it off, a secret another scanner's finding quotes isn't blanked: "
+                "it's kept there as it is, and sent to the AI's model with it.")  # fmt: skip
     severity_floor = "high"
 
     def prepare(self, doc: Any, ctx: ScanContext) -> None:
@@ -88,8 +121,10 @@ class OsvScanner(SarifScanner):
     found, osv-scanner's JSON report is read as well, for RustSec's own mark on each: an
     unmaintained crate is graded low. It gets no fixes, but no flaw in it is known."""
 
-    name = "osv-scanner"
-    executable = "osv-scanner"
+    name = executable = "osv-scanner"
+    info = Info("OSV-Scanner", "Known-vulnerable dependencies",
+                "Asked of osv.dev for each scan", "https://github.com/google/osv-scanner",
+                ("github", "google/osv-scanner"), ("osv-scanner", "--version"))  # fmt: skip
 
     def command(self, ctx: ScanContext, out: Path, fmt: str = "sarif") -> list[str]:
         return [
@@ -204,6 +239,9 @@ class Trivy(SarifScanner):
     vulnerabilities are left to osv-scanner so the same CVE isn't reported twice."""
 
     name = executable = "trivy"
+    info = Info("Trivy", "Dockerfile, compose, Kubernetes and Terraform misconfiguration",
+                "Its checks, downloaded again as they get old", "https://trivy.dev",
+                ("github", "aquasecurity/trivy"), ("trivy", "--version"))  # fmt: skip
 
     def command(self, ctx: ScanContext, out: Path) -> list[str]:
         return [
@@ -216,6 +254,9 @@ class Zizmor(SarifScanner):
     """GitHub Actions workflows: injection, over-broad permissions, unpinned actions."""
 
     name = executable = "zizmor"
+    info = Info("zizmor", "GitHub Actions workflow weaknesses", "Part of its version",
+                "https://github.com/zizmorcore/zizmor",
+                ("pypi", "zizmor"), ("zizmor", "--version"))  # fmt: skip
     report_on_stdout = True
 
     def applies(self, ctx: ScanContext) -> bool:
@@ -239,6 +280,9 @@ class Bandit(SarifScanner):
     whole call."""
 
     name = executable = "bandit"
+    info = Info("Bandit", "Python-specific issues", "Part of its version",
+                "https://bandit.readthedocs.io", ("pypi", "bandit"),
+                ("bandit", "--version"))  # fmt: skip
     whole_lines = True
 
     def applies(self, ctx: ScanContext) -> bool:

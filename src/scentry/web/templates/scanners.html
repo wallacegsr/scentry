@@ -27,7 +27,8 @@
     <tbody>
     {% for s in rows %}{% set r, info = s.row, s.info %}
       <tr>
-        <td><a href="{{ info.url }}" target="_blank" rel="noopener noreferrer"><strong>{{ info.title }}</strong></a><div class="sub">{{ info.looks_for }}</div>
+        <td><a href="{{ info.url }}" target="_blank" rel="noopener noreferrer"><strong>{{ info.title }}</strong></a>
+          {%- if info.optional %} <span class="pill">optional</span>{% endif %}<div class="sub">{{ info.looks_for }}</div>
           {%- if info.also %}<div class="sub{{ " error-text" if r.off or r.env_off }}">{{ info.also }}</div>{% endif %}</td>
         <td class="small">{% if r.installed %}{{ r.installed }}{% elif r.problem and not r.env_off %}<span class="pill bad">not working</span><div class="sub error-text">{{ r.problem }}</div>{% else %}<span class="muted">–</span>{% endif %}</td>
         <td class="small">{% if r.latest %}{{ r.latest }}
@@ -43,7 +44,7 @@
           {% if r.env_off %}<span class="pill">off in the settings</span><div class="sub">SCENTRY_DISABLED_SCANNERS</div>
           {% else %}
           <form method="post" action="/scanners/{{ r.name }}" class="switch">
-            {% if r.off %}<span class="pill warn">off</span> <button class="ghost small" name="on" value="on">Turn on</button>
+            {% if r.off %}<span class="pill{{ " warn" if r.changed_by }}">off</span> <button class="ghost small" name="on" value="on">Turn on</button>
             {% else %}<span class="pill good">on</span> <button class="ghost small" name="on" value="off">Turn off</button>{% endif %}
           </form>
           {% if r.changed_by %}<div class="sub">{{ r.changed_by }}, {{ when(r.changed_at) }}</div>{% endif %}
@@ -63,6 +64,8 @@
         fixed. Turned on again, they open again and it runs at the next scan.</p>
       <p class="muted small">Home Assistant apps are always scanned with Barkley, their only scanner, whatever is set here. One noisy rule can be
         <a href="/rules">turned off by itself</a>.</p>
+      {% if rows|selectattr("info.optional")|list %}<p class="muted small">An optional scanner is off until you turn it on here, and scans don't list it before.
+        Its first results are announced as one line, not one by one.</p>{% endif %}
     </div>
   </section>
   <section class="card">

@@ -62,6 +62,7 @@ def finding_dict(f: Finding) -> dict[str, Any]:
         "message": f.message,
         "severity": f.severity,
         "category": f.category,
+        "kind": f.kind,  # security, bug or quality: a bug counts a quarter, quality nothing
         "confidence": f.confidence,  # the scanner's own: high, medium, low, or null
         "reported_severity": f.reported_severity,  # as the scanner reported it
         "file": f.file,
@@ -199,12 +200,13 @@ def target_dict(session: Session, target: Target, *, scans: int = SCANS_PER_TARG
         "notify": {"muted": target.notify_muted, "exposure": target.notify_exposure,
                    "min_severity": target.notify_min_severity,
                    "clean_updates": target.notify_clean_updates,
-                   "failures": target.notify_failures},  # fmt: skip
+                   "failures": target.notify_failures, "bugs": target.notify_bugs},  # fmt: skip
         "result": scan_out(latest) if latest else None,
         # What the grade counts (my code): open findings folded into problems.
         "grade_issues": [
-            {"severity": i.severity, "scanner": i.scanner, "rule_id": i.rule_id,
-             "title": i.title, "places": i.count, "also": i.also, "deduction": i.deduction}
+            {"severity": i.severity, "kind": i.kind, "scanner": i.scanner,
+             "rule_id": i.rule_id, "title": i.title, "places": i.count, "also": i.also,
+             "deduction": i.deduction}
             for i in issues([f for f in found if f.status == "open"])
         ] if target.profile == "owned" else None,
         "findings": [finding_out(f) for f in found],
@@ -256,8 +258,10 @@ def sarif(session: Session, target: Target) -> dict[str, Any]:
             "id": rule,
             "name": f.rule_id,
             "shortDescription": {"text": f.title},
-            "properties": {"scanner": f.scanner, "category": f.category,
-                           "security-severity": SECURITY_SEVERITY.get(f.severity, "5.0")},
+            "properties": {"scanner": f.scanner, "category": f.category, "kind": f.kind,
+                           # GitHub shows a rule with this as a security problem.
+                           **({"security-severity": SECURITY_SEVERITY.get(f.severity, "5.0")}
+                              if f.kind == "security" else {})},
         })  # fmt: skip
         result: dict[str, Any] = {
             "ruleId": rule,
@@ -300,7 +304,7 @@ def sarif(session: Session, target: Target) -> dict[str, Any]:
 CSV_COLUMNS = ("target", "profile", "source", "scanner", "rule_id", "severity", "title",
                "file", "line", "status", "first_seen_at", "last_seen_at", "fixed_at",
                "suppression_reason", "suppression_note", "suppressed_until", "message",
-               "confidence")  # fmt: skip
+               "confidence", "kind")  # fmt: skip
 
 
 def _cell(value: object) -> str:
@@ -329,7 +333,7 @@ def findings_csv(session: Session, status: str | None = None,
             t.name, t.profile, t.source, f.scanner, f.rule_id, f.severity, f.title, f.file,
             f.line, f.status, _iso(f.first_seen_at), _iso(f.last_seen_at), _iso(f.fixed_at),
             f.suppression_reason, f.suppression_note, _iso(f.suppressed_until), f.message,
-            f.confidence,
+            f.confidence, f.kind,
         )])  # fmt: skip
     return out.getvalue()
 
@@ -423,6 +427,9 @@ def source_link(repo: str | None, scan: Scan | None, f: Finding) -> str | None:
     return url + (f"#L{f.line}" if f.line and f.line > 0 else "")
 
 
+NOT_SECURITY = {"bug": "Bug", "quality": "Code quality"}
+
+
 def issue_title(f: Finding) -> str:
     title = " ".join((f.title or f.rule_id).split())
     return (f"{title} in {f.file}" if f.file else title)[:200]
@@ -440,6 +447,8 @@ def finding_markdown(f: Finding, scan: Scan | None,
     where = f"{f.file}:{f.line}" if f.file and f.line else f.file or ""
     facts = [f"**Severity:** {md_text(f.severity)}",
              f"**Found by:** {md_text(f.scanner)}, rule {md_code(f.rule_id)}"]  # fmt: skip
+    if f.kind in NOT_SECURITY:
+        facts.insert(0, f"**Kind:** {NOT_SECURITY[f.kind]}")
     if f.confidence:
         facts.append(f"**{md_text(f.scanner)}'s confidence:** {md_text(f.confidence)}")
     if where:

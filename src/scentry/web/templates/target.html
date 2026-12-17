@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import icon, ai_answers, ai_pill, review_pill, confidence, choice, result, sev, since, when, th, search, modal_head, export_button, export_dialog, look_switch, sort_by %}
+{% from "_macros.html" import icon, ai_answers, ai_pill, review_pill, confidence, kind_pill, choice, result, sev, since, when, th, search, modal_head, export_button, export_dialog, look_switch, sort_by %}
 {% from "_app.html" import sections, popularity %}
 {% block title %}{{ target.name }} · Scentry{% endblock %}
 {% block main %}
@@ -124,10 +124,13 @@
   </div>
   {% if why %}
   <div class="card-body"><p class="muted small">Each problem counts once, however many places it is found in; two scanners
-    reporting the same places count once. 100 − {{ deducted }} = {{ [100 - deducted, 0]|max }}
-    {%- if latest.score < [100 - deducted, 0]|max %}, capped at {{ latest.score }}
-    ({% if why|selectattr("counted", "equalto", "critical")|list %}an open critical: D at best{% elif why|selectattr("counted", "equalto", "high")|list %}an open high: B at best{% else %}a scanner didn't finish{% endif %}){% endif %}.
-    {%- if why|selectattr("unsure")|list %} A problem its scanner is unsure of (low confidence) counts a step lower.{% endif %}</p></div>
+    reporting the same places count once. 100 − {{ deducted }} {{ "=" if 100 - deducted == left or deducted > 100 else "≈" }} {{ left }}
+    {%- set serious = why|selectattr("kind", "equalto", "security")|map(attribute="counted")|list %}
+    {%- if latest.score < left %}, capped at {{ latest.score }}
+    ({% if "critical" in serious %}an open critical: D at best{% elif "high" in serious %}an open high: B at best{% else %}a scanner didn't finish{% endif %}){% endif %}.
+    {%- if why|selectattr("unsure")|list %} A problem its scanner is unsure of (low confidence) counts a step lower.{% endif %}
+    {%- if why|selectattr("kind", "equalto", "bug")|list %} A bug costs a quarter of its points and never caps the grade.{% endif %}
+    {%- if why|selectattr("kind", "equalto", "quality")|list %} Code quality costs nothing.{% endif %}</p></div>
   <div class="table-wrap">
   <table>
     <thead><tr>
@@ -142,9 +145,10 @@
         <td>{{ sev(i.severity) }}</td>
         <td><a href="?tab=findings&amp;q={{ i.rule_id|urlencode }}">{{ i.title }}</a><div class="sub">{{ i.scanner }}: {{ i.rule_id }}
           {%- for a in i.also %} · also {{ a }}{% endfor %}
-          {%- if i.unsure %} · low confidence: counted as {{ i.counted }}{% endif %}</div></td>
+          {%- if i.unsure %} · low confidence: counted as {{ i.counted }}{% endif %}
+          {%- if i.kind != "security" %} · {{ kind_pill(i.kind) }}{% endif %}</div></td>
         <td class="num">{{ i.count }}</td>
-        <td class="num">−{{ i.deduction }}</td>
+        <td class="num">{{ "−" if i.deduction }}{{ i.deduction }}</td>
       </tr>
     {% else %}
       <tr><td colspan="4" class="empty">Nothing matches.</td></tr>
@@ -197,6 +201,11 @@
     {{ search(table, "Search findings", "finding") }}
     {{ look_switch(look, looks) }}
   </div>
+  {% if kinds|length > 2 or only %}
+  <nav class="card-body kinds small" aria-label="What they're about">
+    {% for key, words, n, href in kinds %}<a href="{{ href }}" {% if key == only %}class="on" aria-current="true"{% endif %}>{{ words }} {{ n }}</a>{% endfor %}
+  </nav>
+  {% endif %}
   {% set picking = picking and table.rows %}
   {% if picking %}
   {# The ticks below belong to this form (their form attribute): it opens the page that
@@ -227,6 +236,7 @@
           <span class="rg-count">{{ n }} {{ "place" if n == 1 else "places" }}</span></span>
         <span class="sub">{{ g.scanner }}: {{ g.rule_id }}
           {%- if g.rows[0].confidence == "low" %} · {{ confidence(g.rows[0]) }}{% endif %}
+          {%- if g.rows[0].kind != "security" %} · {{ kind_pill(g.rows[0].kind) }}{% endif %}
           {%- if n_said.explained %} · <span class="pill accent">{{ icon("spark", 12) }} {{ n_said.explained }} explained</span>{% endif %}
           {%- if n_said.disagree %} <span class="pill warn">{{ n_said.disagree }} disputed</span>{% endif %}</span>
       </summary>
@@ -262,7 +272,7 @@
       <div class="fc-top">
         {% if picking %}<input type="checkbox" class="above" name="ids" value="{{ f.id }}" form="pick"
           aria-label="Tick {{ f.title }}{% if f.file %} in {{ f.file }}{% endif %}" {% if ticked %}checked{% endif %}>{% endif %}
-        {{ sev(f.severity) }}
+        {{ sev(f.severity) }}{{ kind_pill(f.kind) }}
         {% if r and r.chip %}<span class="tag">{{ r.chip }}</span>{% endif %}
         {% if f.same_as is not none %}<span class="pill">same vulnerability</span>{% endif %}
         {{ confidence(f) }}
@@ -303,6 +313,7 @@
           <div class="sub">{{ f.rule_id }}
             {%- if f.same_as is not none %} · <span class="pill">same vulnerability</span>{% endif %}
             {%- if f.confidence == "low" %} · {{ confidence(f) }}{% endif %}
+            {%- if f.kind != "security" %} · {{ kind_pill(f.kind) }}{% endif %}
             {%- if ai_said.get(f.id) %} · {{ ai_pill(ai_said[f.id]) }}{% endif %}
             {%- if f.status == "suppressed" %} · {{ (f.suppression_reason or "")|replace("_", " ") }}: {{ f.suppression_note }}
             {%- if rules.get(f.rule_suppression_id) %} · the rule, in <span class="mono">{{ rules[f.rule_suppression_id].pattern }}</span>{% endif %}{% endif %}</div></td>
@@ -388,7 +399,8 @@
 <div class="card settings">
   <section class="setting" id="notify">
     {% set own = target.notify_exposure or target.notify_min_severity
-                 or target.notify_clean_updates is not none or target.notify_failures is not none %}
+                 or target.notify_clean_updates is not none or target.notify_failures is not none
+                 or target.notify_bugs is not none %}
     <div class="setting-about"><h2>Notifications
       {%- if target.notify_muted %} <span class="pill warn">Muted</span>{% elif own %} <span class="pill accent">Its own settings</span>{% endif %}</h2>
       <p class="muted small">What the notify service announces about {{ "this app" if ha else "this repository" }}.
@@ -418,6 +430,8 @@
           <option value="">default{% if defaults %} ({{ defaults.min_severity }}){% endif %}</option>
           {% for s in severities %}<option value="{{ s }}" {% if target.notify_min_severity == s %}selected{% endif %}>{{ s }}</option>{% endfor %}
         </select></label>
+      <label class="field">Bugs and code quality too, not only security
+        {{ choice("bugs", target.notify_bugs, defaults.get("bugs")) }}</label>
       {% endif %}
       <label class="field">When its scans start failing
         {{ choice("failures", target.notify_failures, defaults.get("failures")) }}</label>

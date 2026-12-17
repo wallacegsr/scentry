@@ -2,9 +2,11 @@
 
 - [The scanners](#the-scanners)
 - [Turning a scanner off](#turning-a-scanner-off)
+- [Optional scanners](#optional-scanners)
 - [Newer versions of the scanners](#newer-versions-of-the-scanners)
 - [Rules that hold everywhere](#rules-that-hold-everywhere)
 - [How a repository is graded](#how-a-repository-is-graded)
+- [Security, bugs and code quality](#security-bugs-and-code-quality)
 - [When a repository is scanned](#when-a-repository-is-scanned)
 - [Repositories too big to clone](#repositories-too-big-to-clone)
 
@@ -47,6 +49,19 @@ page shows that, and can't undo it. To quiet one noisy rule rather than a whole 
 
 The scanners to choose from are the ones built into the image.
 [Adding another](development.md) is a change to Scentry.
+
+## Optional scanners
+
+A scanner can come with Scentry switched off, marked **optional** on the Scanners page,
+for what not everyone wants (a linter, say). None of today's is. Until you turn one on it
+isn't run, scans don't list it, and they're complete without it. Once on, it runs at each
+repository's next scan, like the others, and its first results there are
+[announced as one line](notifications.md#whats-announced-of-a-repository) rather than as
+so many new findings. Turned off again, it goes as any scanner does.
+
+If a later version of Scentry no longer has a scanner, its open findings in your
+repositories are suppressed as *scanner removed* when the runner starts, as nothing would
+say when they're fixed. They open again if a version brings it back.
 
 ## Newer versions of the scanners
 
@@ -137,6 +152,30 @@ name covers its other names too.
 
 A Home Assistant integration or card isn't graded A–F: it gets Barkley's
 [Threat and Exposure](home-assistant.md#threat-and-exposure) readings.
+
+## Security, bugs and code quality
+
+Each finding is about one of three things, and only what's about security counts in full:
+
+| About | Costs | Caps the grade | Announced |
+|---|---|---|---|
+| Security | All of its points | Yes, as above | Yes |
+| A bug (wrong results, crashes, slowness) | A quarter of them: a high one 2.5 | No | If you ask for it |
+| Code quality (style, old-version compatibility) | Nothing | No | If you ask for it |
+
+The grade says how far to trust the code, so bugs pull it down without drowning that out:
+it takes four high bugs to cost what one high security problem does. The points are added
+up as they are, and the score is rounded to a whole number.
+
+What isn't security is marked **bug** or **code quality** wherever it's listed. The
+Findings tab can show one kind by itself, the lists of repositories count bugs apart, and
+the exports and the AI models are told. A bug and a security problem on the same line are
+two things to fix, and cost points each.
+
+Today only Semgrep has such findings: a few of its rules are about correctness,
+performance or Python versions, as their names say (`python.lang.compatibility...`).
+Linters call nearly everything an error, so what isn't security is medium at most, unless
+Scentry rates a rule higher, or you do.
 
 ## When a repository is scanned
 

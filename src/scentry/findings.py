@@ -21,6 +21,7 @@ from scentry.models import (
     Target,
     utcnow,
 )
+from scentry.scanners import SCANNERS
 from scentry.scanners.base import RawFinding, ScannerRun
 
 SUPPRESSION_REASONS = ("false_positive", "accepted_risk", "wont_fix")
@@ -181,6 +182,41 @@ def suppress_scanner_off(f: Finding, state: ScannerState) -> None:
     f.suppressed_by = state.changed_by
 
 
+# --- a scanner this Scentry no longer has ---------------------------------------------
+
+SCANNER_GONE_REASON = "scanner_removed"
+
+
+def suppress_scanner_gone(f: Finding) -> None:
+    f.status, f.suppressed_until, f.rule_suppression_id = "suppressed", None, None
+    f.suppression_reason = SCANNER_GONE_REASON
+    f.suppression_note = (f"{f.scanner} is no longer part of Scentry, so nothing would say "
+                          "when this is fixed.")  # fmt: skip
+    f.suppressed_by = "Scentry"
+
+
+def apply_scanners_there(session: Session, names: set[str],
+                         now: datetime.datetime | None = None) -> int:  # fmt: skip
+    """Bring every repository's findings in line with the scanners there are. The open ones
+    of a scanner that's gone are suppressed: they'd stay open, and in the grade, for good.
+    If it's back, the ones that suppressed open, unless another standing suppression takes
+    them in. How many changed."""
+    standing = Standing(session, now or utcnow())
+    changed = 0
+    for f in session.scalars(select(Finding).join(Target).where(
+            Finding.scanner.not_in(names), Target.profile == "owned",
+            Finding.status == "open")):  # fmt: skip
+        suppress_scanner_gone(f)
+        changed += 1
+    for f in session.scalars(select(Finding).join(Target).where(
+            Finding.scanner.in_(names), Target.profile == "owned", Finding.status == "suppressed",
+            Finding.suppression_reason == SCANNER_GONE_REASON)):  # fmt: skip
+        changed += 1
+        if not standing.suppress(f.target, f):
+            reopen(f)
+    return changed
+
+
 def reopen(f: Finding) -> None:
     """Open again, as a standing suppression that no longer holds leaves it."""
     f.status, f.suppressed_until, f.rule_suppression_id = "open", None, None
@@ -303,7 +339,7 @@ def reconcile(
       suppressed instead, when a standing suppression takes it in (Standing)
     - its severity as its rule's setting says, for a repository
     - a suppression past its expiry -> open again, for another look (unless its scanner is
-      turned off, and so can't look)
+      turned off, or gone, and so can't look)
     - open and not reported any more -> fixed, but only if the scanner that found it
       ran successfully this time (a broken scanner fixes nothing)
     """
@@ -320,6 +356,8 @@ def reconcile(
             f.opened_scan_id = scan.id  # back for another look
             if off := standing.scanner_off(target, f):
                 suppress_scanner_off(f, off)
+            elif target.profile == "owned" and f.scanner not in SCANNERS:
+                suppress_scanner_gone(f)
     opened: list[Finding] = []
 
     ran_ok = {r.name for r in runs if r.state == "ok"}
@@ -359,6 +397,7 @@ def reconcile(
             f.severity = severity_of(f, set_by(target, standing.settings.get(
                 (f.scanner, f.rule_id))))  # fmt: skip
             f.category, f.file, f.line, f.evidence = raw.category, raw.file, raw.line, raw.evidence
+            f.kind = raw.kind
             f.vulns, f.details, f.confidence = raw.vulns, raw.details, raw.confidence
             f.last_seen_at, f.last_seen_scan_id = now, scan.id
 
@@ -440,6 +479,9 @@ def mark_duplicates(target_findings) -> None:
 # --- grading (profile "owned") -----------------------------------------------------
 
 DEDUCTIONS = {"critical": 25, "high": 10, "medium": 3, "low": 1, "info": 0}
+# The share of those points a problem costs, by what it's about (Finding.kind). Only
+# security caps the grade: it says how far to trust the code, and a bug only adds to it.
+WEIGHTS = {"security": 1, "bug": 0.25, "quality": 0}
 # A rule its scanner is unsure of in every place (low confidence) counts a step lower.
 STEP_DOWN = {"critical": "high", "high": "medium", "medium": "low", "low": "info"}
 CAP_CRITICAL = 69  # an open critical finding: D at best
@@ -463,14 +505,35 @@ class Issue:
     # The severity it is graded at: the worst of its findings' (graded()); lower than
     # `severity` where its scanners are unsure of the worst ones.
     counted: str = ""
+    kind: str = "security"  # its findings' (the one that weighs most, if they differ)
 
     @property
     def unsure(self) -> bool:
         return SEVERITY_RANK.get(self.counted, 9) > SEVERITY_RANK.get(self.severity, 9)
 
     @property
-    def deduction(self) -> int:
-        return DEDUCTIONS.get(self.counted or self.severity, 0)
+    def deduction(self) -> float:
+        return whole(DEDUCTIONS.get(self.counted or self.severity, 0) * WEIGHTS[self.kind])
+
+
+def whole(points: float) -> float:
+    """Points as an int where they are one: 3, not 3.0."""
+    return int(points) if points == int(points) else points
+
+
+def deducted(found: list[Issue]) -> float:
+    """The points a list of problems costs."""
+    return whole(sum(i.deduction for i in found))
+
+
+def points_left(found: list[Issue]) -> int:
+    """100 less what the problems cost, as a whole number (a half is rounded up), before
+    any cap."""
+    return max(0, int(100 - deducted(found) + 0.5))
+
+
+def _weightier(a: str, b: str) -> str:
+    return a if WEIGHTS[a] >= WEIGHTS[b] else b
 
 
 # Rules of different scanners that report the same problem. Where one finds a place the
@@ -484,7 +547,8 @@ SAME_PROBLEM = (
 
 
 def _same_problem(a: Issue, b: Issue) -> bool:
-    if not (a.places and b.places):
+    # A bug and a security problem on the same line are two things to fix.
+    if a.kind != b.kind or not (a.places and b.places):
         return False
     if a.places == b.places:
         return True
@@ -498,6 +562,11 @@ def graded(f) -> str:
     confidence."""
     return STEP_DOWN.get(f.severity, f.severity) if getattr(f, "confidence", None) == "low" \
         else f.severity  # fmt: skip
+
+
+def _kind(f) -> str:
+    kind = getattr(f, "kind", None)  # None: a row not saved yet
+    return kind if kind in WEIGHTS else "security"
 
 
 def _worse(a: str, b: str) -> str:
@@ -530,8 +599,9 @@ def issues(open_findings) -> list[Issue]:
         issue = by_rule.get(key)
         if issue is None:
             issue = by_rule[key] = Issue(f.scanner, f.rule_id, f.title, f.severity, 0,
-                                         counted=graded(f))  # fmt: skip
+                                         counted=graded(f), kind=_kind(f))  # fmt: skip
         issue.count += 1
+        issue.kind = _weightier(issue.kind, _kind(f))
         issue.counted = _worse(issue.counted, graded(f))
         if SEVERITY_RANK.get(f.severity, 9) < SEVERITY_RANK.get(issue.severity, 9):
             issue.severity, issue.title = f.severity, f.title
@@ -565,10 +635,11 @@ def issues(open_findings) -> list[Issue]:
 
 def grade(open_findings, complete: bool) -> tuple[int, str]:
     """Deterministic: the same open findings always give the same score. Each issue
-    (see `issues`) costs its severity's deduction once; the caps still apply."""
+    (see `issues`) costs its severity's deduction once, less for a bug (WEIGHTS); the caps
+    still apply, for security."""
     found = issues(open_findings)
-    severities = {i.counted for i in found}
-    score = max(0, 100 - sum(i.deduction for i in found))
+    severities = {i.counted for i in found if i.kind == "security"}
+    score = points_left(found)
     if "critical" in severities:
         score = min(score, CAP_CRITICAL)
     if "high" in severities:

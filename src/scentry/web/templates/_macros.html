@@ -307,6 +307,12 @@
 {%- elif every and f.confidence %}<span class="pill" title="{{ f.scanner }} rates this rule {{ f.confidence }} confidence">{{ f.confidence }} confidence</span>{% endif %}
 {%- endmacro %}
 
+{# What a finding, rule or problem is about, when that isn't security. #}
+{% macro kind_pill(kind) -%}
+{% if kind == "bug" %}<span class="pill" title="Not a security problem: it costs the grade a quarter of its points">bug</span>
+{%- elif kind == "quality" %}<span class="pill" title="Not a security problem: it costs the grade nothing">code quality</span>{% endif %}
+{%- endmacro %}
+
 {# A scan in a list: reviewed by the models, or a review to come. `r`: app.reviews_of(). #}
 {% macro review_pill(r) -%}
 {% if r and r[0] == "done" %}<span class="pill accent" title="Reviewed by {{ r[1] }}">{{ icon("spark", 12) }} AI reviewed</span>

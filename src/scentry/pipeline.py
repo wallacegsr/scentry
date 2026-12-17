@@ -46,6 +46,8 @@ def run_scan(
                     log.info("scan %s: the latest commit only: %s", scan_id, got.shallow)
                 acquire.sanitize(ctx.tree, settings)
             for scanner in scanners if scanners is not None else scanners_for(target.profile):
+                if scanner.name in ctx.off and scanner.info and scanner.info.optional:
+                    continue  # nobody asked for it: not a line in every scan's list
                 log.info("scan %s: %s", scan_id, scanner.name)
                 runs.append(execute(scanner, ctx))
         for run in runs:

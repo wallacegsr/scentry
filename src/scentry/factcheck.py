@@ -33,12 +33,14 @@ _NUM = r"(\d+|" + "|".join(_WORDS) + ")"
 _SEV = r"(critical|high|medium|low)"
 # In figures only: "one high rule" is usually said of a part ("the code adds one high
 # rule"), a breakdown of the whole is written "2 critical rules (50 points), 3 high (30)".
-_RULES = re.compile(rf"\b(\d+) {_SEV}(?: rules?\b| \(\d+(?: points)?\))", re.IGNORECASE)
-_TOTAL = re.compile(r"(?:add(?:s|ing)? up to|deductions?(?: that)? (?:add up to|total|of)|"
-                    r"total(?:ling)?(?: of)?) (\d+)|(\d+) (?:deducted points|points in all|"
-                    r"points in total|points? (?:are |were )?(?:taken|deducted) off)",
+_POINTS = r"(\d+(?:\.\d+)?)"  # a bug costs a quarter of a severity's points
+_RULES = re.compile(rf"\b(\d+) {_SEV}(?: rules?\b| \(\d+(?:\.\d+)?(?: points)?\))",
                     re.IGNORECASE)  # fmt: skip
-_SHARE = re.compile(r"(\d+) of the (\d+)")
+_TOTAL = re.compile(r"(?:add(?:s|ing)? up to|deductions?(?: that)? (?:add up to|total|of)|"
+                    rf"total(?:ling)?(?: of)?) {_POINTS}|{_POINTS} (?:deducted points|"
+                    r"points in all|points in total|points? (?:are |were )?(?:taken|deducted) off)",
+                    re.IGNORECASE)  # fmt: skip
+_SHARE = re.compile(rf"{_POINTS} of the {_POINTS}")
 _URL = re.compile(r"\bhttps?://([A-Za-z0-9.-]{1,253})(?::\d+)?([^\s<>\"'`)\]]*)", re.IGNORECASE)
 # Advisory databases, registries and the scanners' and platforms' own documentation.
 KNOWN_HOSTS = {
@@ -65,8 +67,8 @@ class Facts:
     ids: set[str] = field(default_factory=set)  # every rule and advisory id, upper case
     versions: dict[str, set[str]] = field(default_factory=dict)  # package (lower) -> found
     counts: Counter | None = None  # rules by the severity counted (a scan's)
-    total: int | None = None  # points taken off in all (a scan's)
-    from_deps: int | None = None  # of those, from vulnerable dependencies
+    total: float | None = None  # points taken off in all (a scan's)
+    from_deps: float | None = None  # of those, from vulnerable dependencies
     material: str = ""  # the findings' own text (messages, evidence), lower case
 
 
@@ -99,9 +101,10 @@ def for_scan(session: Session, scan: Scan) -> Facts:
     open_ = [f for f in found if f.status == "open"]
     issues = findings.issues(open_)
     facts.counts = Counter(i.counted for i in issues)
-    facts.total = sum(i.deduction for i in issues)
+    facts.total = findings.deducted(issues)
     packaged = {(f.scanner, f.rule_id) for f in open_ if (f.vulns or {}).get("package")}
-    facts.from_deps = sum(i.deduction for i in issues if (i.scanner, i.rule_id) in packaged)
+    facts.from_deps = findings.deducted(
+        [i for i in issues if (i.scanner, i.rule_id) in packaged])  # fmt: skip
     return facts
 
 
@@ -157,16 +160,17 @@ def check(answer: Any, facts: Facts) -> list[str]:
                         f"counts {facts.counts.get(sev, 0)}.")  # fmt: skip
         if facts.total is not None:
             for m in _TOTAL.finditer(text):
-                said = int(m[1] or m[2])
+                said = findings.whole(float(m[1] or m[2]))
                 # Near the real total, a slip in it; far below, a part's own (a package's).
-                if said != facts.total and abs(said - facts.total) <= max(10, facts.total // 5):
+                off = abs(said - facts.total)
+                if off >= 1 and off <= max(10, facts.total // 5):
                     say(f"It gives {said} points taken off in all; it's {facts.total}.")
             for sentence in re.split(r"(?<=[.!?])\s", text):
                 if not _DEPENDENCY_WORDS.search(sentence) or facts.from_deps is None:
                     continue
                 for m in _SHARE.finditer(sentence):
-                    part, whole = int(m[1]), int(m[2])
-                    if whole == facts.total and part != facts.from_deps:
-                        say(f"It says {part} of the {whole} points come from dependencies; "
+                    part, every = (findings.whole(float(n)) for n in m.groups())
+                    if every == facts.total and part != facts.from_deps:
+                        say(f"It says {part} of the {every} points come from dependencies; "
                             f"it's {facts.from_deps}.")  # fmt: skip
     return out[:MAX_LINES]

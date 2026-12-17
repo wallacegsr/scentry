@@ -57,6 +57,7 @@
   {{ state.waiting[1].strftime("%H:%M") }} UTC. <a href="/system">More</a></p>
 {% endif %}
 
+{% macro bugs(row) %}{% if row.bugs %} <span class="muted small nowrap">{{ row.bugs }} bug{{ "s" if row.bugs != 1 }}</span>{% endif %}{% endmacro %}
 <section class="card" id="targets">
   <div class="card-head">
     <h2>{{ table.total }} {{ {"ha": "installed", "others": "checked"}.get(tab, "repositor" ~ ("ies" if table.total != 1 else "y")) }}
@@ -82,7 +83,7 @@
       <p class="app-sentence">{% if row.busy %}<span class="pill live-pill">{{ row.busy[0].status }}</span> {% endif %}{{ c.sentence }}</p>
       {% if c.chips %}<div class="tags">{% for cls, text in c.chips %}<span class="tag {{ cls }}">{{ text }}</span>{% endfor %}</div>{% endif %}
       <div class="app-foot small">
-        {{ sevcounts(row.sev) }}
+        {{ sevcounts(row.sev) }}{{ bugs(row) }}
         {% if tab == "ha" and t.update_offered %}<span>Update <span class="mono">{{ t.available_version }}</span>
           {%- if row.offered and row.offered.status == "done" %} {{ grade(row.offered) }}{% elif not row.offered %} <span class="muted">not scanned</span>{% endif %}</span>{% endif %}
         <span class="muted">{% if row.failed %}<span class="pill bad">failed</span> {% endif %}{{ since(row.finished.finished_at if row.finished else none, now) }}</span>
@@ -123,7 +124,7 @@
               {% else %}<span class="muted small">not scanned</span>{% endif %}
             {% else %}<span class="muted">–</span>{% endif %}</td>
         {% endif %}
-        <td class="opt">{{ sevcounts(row.sev) }}</td>
+        <td class="opt">{{ sevcounts(row.sev) }}{{ bugs(row) }}</td>
         <td class="small">
           {%- if row.busy %}{% for s in row.busy %}<span class="pill live-pill">
             {%- if s.status == "queued" and s.not_before and s.not_before > now %}waiting until {{ s.not_before.strftime("%H:%M") }} UTC

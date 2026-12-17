@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import icon, sev, th, search %}
+{% from "_macros.html" import icon, kind_pill, sev, th, search %}
 {% block title %}Rules · Scentry{% endblock %}
 {% block main %}
 <nav class="crumbs"><a href="/system">System</a><span class="sep">›</span><span>Rules</span></nav>
@@ -35,7 +35,8 @@
       <tr>
         <td>{% if s and s.severity %}{{ sev(s.severity) }}{% elif r.reported %}{{ sev(r.reported) }}{% endif %}</td>
         <td><a href="{{ r.href }}">{{ r.title }}</a><div class="sub">{{ r.scanner }}: {{ r.rule_id }}
-          {%- if r.confidence == "low" %} · low confidence{% endif %}</div></td>
+          {%- if r.confidence == "low" %} · low confidence{% endif %}
+          {%- if r.kind != "security" %} · {{ kind_pill(r.kind) }}{% endif %}</div></td>
         <td class="num">{{ r.open }}{% if r.suppressed %}<div class="sub">{{ r.suppressed }} suppressed</div>{% endif %}</td>
         <td class="num">{{ r.repos }}</td>
         <td class="small">{% if s and s.off %}<span class="pill warn">Turned off</span>{% endif %}

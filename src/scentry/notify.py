@@ -14,7 +14,10 @@ Exposure readings, scentry/readings.py):
   Exposure level);
 - an offered update like that, or worse than the version installed (every offered
   update with SCENTRY_NOTIFY_CLEAN_UPDATES);
-- my code: findings at SCENTRY_NOTIFY_MIN_SEVERITY or above that a scan found or reopened;
+- my code: security findings at SCENTRY_NOTIFY_MIN_SEVERITY or above that a scan found or
+  reopened; bugs and code quality too with SCENTRY_NOTIFY_BUGS. What a scanner finds the
+  first time it looks at a repository scanned before is one line with how many: it is the
+  scanner that's new, not the findings;
 - a new advisory: the daily re-check of an installed or offered version's packages made
   it newly bad, made its readings worse, or found a high or critical vulnerability;
 - a target whose scans start failing (an app Barkley couldn't give readings for counts),
@@ -58,6 +61,7 @@ from scentry.models import (
     Target,
     utcnow,
 )
+from scentry.scanners.base import looked
 
 log = logging.getLogger(__name__)
 
@@ -98,11 +102,13 @@ class Rules:
     min_severity: str  # owned: findings this bad or worse
     clean_updates: bool  # ha: every offered update, the fine ones too
     failures: bool  # scans starting to fail
+    bugs: bool = False  # owned: bugs and code quality, not only security
 
     @classmethod
     def defaults(cls, settings: Settings) -> Rules:
         return cls(settings.notify_exposure, settings.notify_min_severity,
-                   settings.notify_clean_updates, settings.notify_failures)  # fmt: skip
+                   settings.notify_clean_updates, settings.notify_failures,
+                   settings.notify_bugs)  # fmt: skip
 
     def for_target(self, target: Target) -> Rules | None:
         """None when the target is muted."""
@@ -117,11 +123,13 @@ class Rules:
             pick(target.notify_min_severity, self.min_severity),
             pick(target.notify_clean_updates, self.clean_updates),
             pick(target.notify_failures, self.failures),
+            pick(target.notify_bugs, self.bugs),
         )
 
     def as_dict(self) -> dict:
         return {"exposure": self.exposure, "min_severity": self.min_severity,
-                "clean_updates": self.clean_updates, "failures": self.failures}  # fmt: skip
+                "clean_updates": self.clean_updates, "failures": self.failures,
+                "bugs": self.bugs}  # fmt: skip
 
 
 def state_row(session: Session) -> NotifyState:
@@ -320,6 +328,20 @@ def _ha(session: Session, scan: Scan, rules: Rules) -> Item | None:
                 _barkley_lines(scan), scan.id, scan.finished_at)  # fmt: skip
 
 
+def _new_scanners(session: Session, scan: Scan) -> set[str]:
+    """The scanners that looked at this repository for the first time: ones no earlier
+    scan of it lists, or lists only as off. None of them when it's the first scan."""
+    before = session.scalars(select(Scan.scanner_runs).where(
+        Scan.target_id == scan.target_id, Scan.id < scan.id, Scan.status == "done")).all()
+    had = {r.get("name") for runs in before for r in runs or [] if looked(r)}
+    return {r.get("name") for r in scan.scanner_runs or []} - had if had else set()
+
+
+def _counts(found: list[Finding]) -> str:
+    counts = Counter(f.severity for f in found)
+    return ", ".join(f"{counts[s]} {s}" for s in SEVERITIES if counts[s])
+
+
 def _owned(session: Session, scan: Scan, rules: Rules) -> Item | None:
     floor = SEVERITY_RANK[rules.min_severity]
     new = [
@@ -328,20 +350,32 @@ def _owned(session: Session, scan: Scan, rules: Rules) -> Item | None:
             Finding.status == "open"))
         if SEVERITY_RANK.get(f.severity, 9) <= floor
         and f.same_as is None  # a vulnerability another finding already reports
+        and (rules.bugs or f.kind == "security")
     ]  # fmt: skip
     if not new:
         return None
+    worst = "failure" if any(f.severity == "critical" for f in new) else "warning"
+    new_scanners = _new_scanners(session, scan)
+    first: dict[str, list[Finding]] = {}  # by a scanner that's new here
+    for f in new:
+        if f.scanner in new_scanners:
+            first.setdefault(f.scanner, []).append(f)
+    new = [f for f in new if f.scanner not in first]
     new.sort(key=lambda f: (SEVERITY_RANK.get(f.severity, 9), f.scanner, f.file or ""))
-    counts = Counter(f.severity for f in new)
-    summary = ", ".join(f"{counts[s]} {s}" for s in SEVERITIES if counts[s])
     lines = [_finding_line(f.severity, f.title, f.scanner, f.file, f.line)
              for f in new[:MAX_LINES]]  # fmt: skip
     if len(new) > MAX_LINES:
         lines.append(f"and {len(new) - MAX_LINES} more")
+    firsts = [f"first results from {safe(name, 20)}: {len(found)} ({_counts(found)})"
+              for name, found in sorted(first.items())]  # fmt: skip
+    label, now = _label(scan.target), f"now {_result(scan)}"
+    if not new:
+        return Item(worst, "New scanner", f"{label}: {'; '.join(firsts)}; {now}", [],
+                    scan.id, scan.finished_at)  # fmt: skip
     n = len(new)
-    return Item("failure" if counts["critical"] else "warning", "New findings",
-                f"{_label(scan.target)}: {n} new finding{'s' if n != 1 else ''} ({summary}); "
-                f"now {_result(scan)}", lines, scan.id, scan.finished_at)  # fmt: skip
+    return Item(worst, "New findings",
+                f"{label}: {n} new finding{'s' if n != 1 else ''} ({_counts(new)}); {now}",
+                lines + firsts, scan.id, scan.finished_at)  # fmt: skip
 
 
 def evaluate(session: Session, scan: Scan, settings: Settings) -> Item | None:

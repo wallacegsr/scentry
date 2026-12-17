@@ -10,15 +10,30 @@ SCENTRY_ADMIN_PASSWORD=dev .venv/bin/scentry web      # sqlite, http://127.0.0.1
 .venv/bin/scentry ai                                 # with SCENTRY_ANTHROPIC_API_KEY
 ```
 
-**Adding a scanner:** subclass `SarifScanner` in
-[`src/scentry/scanners/tools.py`](../src/scentry/scanners/tools.py) (a command that
-writes SARIF is all it takes), add it to `PROFILE_SCANNERS`, and install the tool: a
-release binary in the `tools` stage of `docker/Dockerfile`, a Python tool as a new
-`docker/tools/<name>/pyproject.toml` (copy one) locked with
-`docker/tools/lock.sh <name>`. Describe it in `SCANNERS` in
-[`src/scentry/scanner_state.py`](../src/scentry/scanner_state.py), for the Scanners page,
-and add a release binary to `BINARIES` in `docker/update_scanners.py`, so it's kept
-current.
+**Adding a scanner** takes one class, one line and the tool:
+
+1. The class goes in [`src/scentry/scanners/tools.py`](../src/scentry/scanners/tools.py).
+   Subclass `SarifScanner` for a tool that writes SARIF, and give it `command()`. For any
+   other report, subclass `ToolScanner` and give it `read()` as well, which turns the
+   report's text into `RawFinding`s.
+   - `info` describes it, for the Scanners page and the check for newer versions.
+     `optional=True` there ships it switched off.
+   - `kind` is what it finds: `"security"`, `"bug"` or `"quality"`
+     ([what each costs](scanning.md#security-bugs-and-code-quality)).
+   - `rate()` sets a finding's severity or kind by its rule. A linter needs one: its
+     findings come out medium at most, as it calls nearly everything an error.
+   - Switch off what a repository can use to hide code from it: its config and ignore
+     files, and inline comments.
+2. Add it to `PROFILE_SCANNERS` in
+   [`src/scentry/scanners/__init__.py`](../src/scentry/scanners/__init__.py).
+3. Install the tool: a release binary in the `tools` stage of `docker/Dockerfile`, and in
+   `BINARIES` in `docker/update_scanners.py`, so it's kept current; a Python tool as a new
+   `docker/tools/<name>/pyproject.toml` (copy one), locked with
+   `docker/tools/lock.sh <name>`.
+4. Give the sample in `docker/try_scanners.py` something for it to find. That runs every
+   scanner, the optional ones too, before a new version is proposed.
+
+**Removing one** is the reverse. Its open findings are suppressed when the runner starts.
 
 **Updating the scanners** is done by pull requests: Dependabot's for the Python ones, and
 the `scanner updates` workflow's for osv-scanner, Trivy, Gitleaks and Barkley. That one

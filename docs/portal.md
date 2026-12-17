@@ -63,6 +63,10 @@ finding's page gives any rating. It is in the exports, and the AI models are tol
 In the grade, a finding rated low counts a step lower:
 [How a repository is graded](scanning.md#how-a-repository-is-graded).
 
+A finding that isn't about security is marked **bug** or **code quality**, and counts for
+less: [Security, bugs and code quality](scanning.md#security-bugs-and-code-quality). Where
+a target has more than one kind, the Findings tab offers each by itself.
+
 Those are suppressed one by one: a new test or form, or an edit to the lines a finding
 quotes, brings the same false positive back as a new finding. For that, a finding's
 **Suppress** also offers **suppress this rule in a folder**: one rule, in the files that

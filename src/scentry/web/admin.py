@@ -29,8 +29,10 @@ def prompt_counts(session: Session) -> dict[str, int]:
 
 def scanner_counts(session: Session) -> dict[str, int]:
     rows = scanner_state.rows(session, make=False).values()
+    unused = {r.name for r in rows if r.off and scanner_state.SCANNERS[r.name].optional}
     return {"on": sum(not (r.off or r.env_off) for r in rows),
-            "off": sum(r.off or r.env_off for r in rows),
+            "off": sum(r.off or r.env_off for r in rows if r.name not in unused),
+            "optional": len(unused),  # off, as they come
             "newer": sum(scanner_state.newer(r) for r in rows),
             "problems": sum(bool(r.problem) and not r.env_off for r in rows)}  # fmt: skip
 

@@ -14,17 +14,26 @@ button.
 | An offered update does, or reads worse than the installed version: a threat, or a higher Exposure level (the message lists what it changes) | on |
 | The daily re-check finds a new advisory: newly announced, readings worse, or a new high or critical vulnerability | on |
 | Every offered update, including the fine ones | `SCENTRY_NOTIFY_CLEAN_UPDATES=true` |
-| A repository (yours or not): new or reopened findings at `SCENTRY_NOTIFY_MIN_SEVERITY` or worse | high |
+| A repository (yours or not): new or reopened security findings at `SCENTRY_NOTIFY_MIN_SEVERITY` or worse | high |
+| The same for [bugs and code quality](scanning.md#security-bugs-and-code-quality) | `SCENTRY_NOTIFY_BUGS=true` |
 | A target's scans start failing; the Home Assistant sync fails for 30 minutes | on |
 
 These are the defaults. A target's page has **Notifications**, where it can be muted or
-given its own Exposure level, severity, offered-update and failure settings; anything
-left blank follows the default.
+given its own Exposure level, severity, bugs, offered-update and failure settings;
+anything left blank follows the default.
 
 `SCENTRY_NOTIFY_EXPOSURE` replaced `SCENTRY_NOTIFY_SCORE_BELOW`. A score left in it from
 the old variable is read as a level, as a target's own threshold was: 90 or more is
 medium, 40 or less none, anything between high. The notifier's log says so, until it's
 set to high, medium or none.
+
+## What's announced of a repository
+
+Each finding that's new or back, worst first, up to a few lines. A scanner that looks at a
+repository for the first time, after others have scanned it before, gets one line instead:
+*first results from bandit: 7 (7 high)*, counting the ones at the severity you're told
+about. Those findings aren't new in the code, only to
+Scentry. The scanner's later findings are announced like any other's.
 
 ## When they're sent
 

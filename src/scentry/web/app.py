@@ -52,6 +52,7 @@ from scentry import (
 from scentry.config import Settings, get_settings
 from scentry.findings import DEFAULT_SUPPRESSION_DAYS, SUPPRESSION_REASONS
 from scentry.models import (
+    KINDS,
     PROFILES,
     SEVERITIES,
     SEVERITY_RANK,
@@ -115,6 +116,10 @@ def look_links(request: Request, what: str) -> dict[str, str]:
     keep = [(k, v) for k, v in request.query_params.multi_items()
             if k != "view" and k not in ONCE]  # fmt: skip
     return {look: f"?{urlencode([*keep, ('view', look)])}#{what}" for look in LOOKS[what]}
+
+
+# What findings are about, for choosing which to show: (Finding.kind, None for all).
+KIND_WORDS = {None: "All", "security": "Security", "bug": "Bugs", "quality": "Code quality"}
 
 
 @dataclass
@@ -700,6 +705,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     templates.env.filters["scan_links"] = scan_links
     templates.env.filters["marks"] = marks
     templates.env.filters["level_name"] = level_name
+    templates.env.globals["kind_words"] = KIND_WORDS
     templates.env.filters["ai_label"] = ai_providers.label
     templates.env.globals["providers"] = ai_providers.PROVIDERS
     admin = Admin(settings)
@@ -801,13 +807,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     def target_rows(session: Session, targets: list[Target]) -> list[dict]:
         """What a list shows about each target: its result, what is open, what's running."""
-        open_by: dict[int, dict[str, int]] = {}
-        for target_id, severity, n in session.execute(
-            select(Finding.target_id, Finding.severity, func.count())
+        open_by: dict[int, dict[str, int]] = {}  # security, by severity
+        bugs: collections.Counter = collections.Counter()
+        for target_id, kind, severity, n in session.execute(
+            select(Finding.target_id, Finding.kind, Finding.severity, func.count())
             .where(Finding.status == "open")
-            .group_by(Finding.target_id, Finding.severity)
+            .group_by(Finding.target_id, Finding.kind, Finding.severity)
         ):  # fmt: skip
-            open_by.setdefault(target_id, {})[severity] = n
+            if kind == "security":
+                open_by.setdefault(target_id, {})[severity] = n
+            elif kind == "bug":
+                bugs[target_id] += n
         rows = []
         for target in targets:
             scans = target.scans  # newest first
@@ -825,6 +835,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 ),
                 "open": sum(sev.values()),
                 "sev": sev,
+                "bugs": bugs[target.id],
                 "finished": finished,
                 "failed": finished is not None and finished.status == "failed",
             })  # fmt: skip
@@ -1297,9 +1308,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 if n.status in ai.PENDING and n.slot in review.set_up]  # fmt: skip
         busy += [review.names[n.slot] for n in review.busy]
         asking = bool(busy)
-        table = view(params, found, anchor="findings", default="severity",
+        # Security, bugs or code quality only, where there's more than one to choose from.
+        of_kind = collections.Counter(f.kind for f in found)
+        only = params.get("kind") if params.get("kind") in KINDS else None
+        unfiltered = [(k, v) for k, v in params.multi_items()
+                      if k not in ONCE and k != "kind"]  # fmt: skip
+        kinds = [(key, words, len(found) if key is None else of_kind[key],
+                  f"?{urlencode([*unfiltered, *([('kind', key)] if key else [])])}#findings")
+                 for key, words in KIND_WORDS.items()
+                 if key is None or of_kind[key] or key == only]  # fmt: skip
+        listed = [f for f in found if only in (None, f.kind)]
+        table = view(params, listed, anchor="findings", default="severity",
                      sorts={"severity": lambda f: (f.same_as is not None,
-                                                   SEVERITY_RANK.get(f.severity, 9)),
+                                                   SEVERITY_RANK.get(f.severity, 9),
+                                                   KINDS.index(f.kind)),
                             "title": lambda f: f.title,
                             "where": lambda f: ((f.file or "").lower(), f.line or 0)
                             if f.file else None,
@@ -1310,7 +1332,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                      text=lambda f: [f.title, f.scanner, f.rule_id, f.file, f.severity,
                                      f.message, f.suppression_note,
                                      f"{f.confidence} confidence" if f.confidence
-                                     else None])  # fmt: skip
+                                     else None,
+                                     KIND_WORDS[f.kind]])  # fmt: skip
         why_table = view(params, why or [], prefix="why_", anchor="grade",
                          default="points", default_desc=True,
                          desc_first=("points", "places"),
@@ -1318,7 +1341,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                 "title": lambda i: i.title, "places": lambda i: i.count,
                                 "points": lambda i: i.deduction},
                          text=lambda i: [i.title, i.scanner, i.rule_id, i.severity,
-                                         *i.also])  # fmt: skip
+                                         KIND_WORDS[i.kind], *i.also])  # fmt: skip
         scans = view(params, target.scans[:50], prefix="scans_", anchor="scans",
                      default="id", default_desc=True, desc_first=("id", "score", "finished"),
                      sorts={"id": lambda s: s.id, "score": standing,
@@ -1359,7 +1382,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     rules={r.id: r for r in target.rule_suppressions}, covered=covered,
                     notifier=notifier, defaults=(notifier.defaults if notifier else None) or {},
                     severities=SEVERITIES[:-1], status=status, progress=live, why=why,
-                    deducted=sum(i.deduction for i in why or []),
+                    deducted=findings.deducted(why or []),
+                    left=findings.points_left(why or []), kinds=kinds, only=only,
                     latest=latest, graded=graded,
                     refresh=bool(live or asking) and refresh != "0",
                     paused=bool(live or asking) and refresh == "0",
@@ -1536,6 +1560,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         min_severity: str = Form(""),
         clean_updates: str = Form(""),
         failures: str = Form(""),
+        bugs: str = Form(""),
         session: Session = session_dep,
         user: str = user_dep,
     ):
@@ -1554,6 +1579,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         target.notify_min_severity = min_severity or None
         target.notify_clean_updates = choice(clean_updates)
         target.notify_failures = choice(failures)
+        target.notify_bugs = choice(bugs)
         session.commit()
         return RedirectResponse(target_tab(target_id, "settings", "notify", "#notify"), 303)
 
@@ -1815,12 +1841,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         for f in session.execute(select(
                 Finding.scanner, Finding.rule_id, Finding.title, Finding.status,
                 Finding.target_id, Finding.severity, Finding.reported_severity,
-                Finding.confidence, Finding.vulns).join(Target).where(
-                Target.profile == "owned")):  # fmt: skip
+                Finding.confidence, Finding.vulns, Finding.kind).join(Target).where(
+                Target.profile == "owned").order_by(Finding.id)):  # fmt: skip
             row = rows.setdefault((f.scanner, f.rule_id), {
                 "scanner": f.scanner, "rule_id": f.rule_id, "title": f.title, "open": 0,
                 "suppressed": 0, "repos": set(), "reported": collections.Counter(),
-                "confidence": set(), "vuln": False})  # fmt: skip
+                "confidence": set(), "vuln": False, "kind": "security"})  # fmt: skip
             if f.status != "fixed":
                 row["repos"].add(f.target_id)
             if f.status in ("open", "suppressed"):
@@ -1828,11 +1854,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             row["reported"][f.reported_severity or f.severity] += 1
             row["confidence"].add(f.confidence)
             row["vuln"] = row["vuln"] or bool(f.vulns)
+            row["kind"] = f.kind  # the newest finding's, if a version changed it
         for key in settings_:
             rows.setdefault(key, {"scanner": key[0], "rule_id": key[1], "title": key[1],
                                   "open": 0, "suppressed": 0, "repos": set(),
                                   "reported": collections.Counter(), "confidence": set(),
-                                  "vuln": bool(sarif.ADVISORY.match(key[1]))})  # fmt: skip
+                                  "vuln": bool(sarif.ADVISORY.match(key[1])),
+                                  "kind": "security"})  # fmt: skip
         for key, row in rows.items():
             row["setting"] = settings_.get(key)
             row["reported"] = (row["reported"].most_common(1)[0][0]
@@ -1871,7 +1899,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                             "setting": lambda r: setting_words(r) or None},
                      text=lambda r: [r["title"], r["scanner"], r["rule_id"], r["reported"],
                                      setting_words(r), f"{r['confidence']} confidence"
-                                     if r["confidence"] else None])  # fmt: skip
+                                     if r["confidence"] else None,
+                                     KIND_WORDS[r["kind"]]])  # fmt: skip
         return page(request, session, "rules.html", tab="system", table=table, kind=kind,
                     counts=counts, user=user)  # fmt: skip
 

@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import icon, ai_answers, ai_pill, own_answers, confidence, sev, since, when, modal_head %}
+{% from "_macros.html" import icon, ai_answers, ai_pill, own_answers, confidence, kind_pill, sev, since, when, modal_head %}
 {% block title %}{{ f.title }} · {{ target.name }} · Scentry{% endblock %}
 {% block main %}
 <nav class="crumbs">{% for url, label in trail %}<a href="{{ url }}">{{ label }}</a><span class="sep">›</span>{% endfor %}
@@ -9,7 +9,7 @@
   <div>
     <div class="headline">{{ sev(f.severity) }}
       <span class="pill {{ {'open': 'bad', 'suppressed': 'warn', 'fixed': 'good'}.get(f.status, '') }}">{{ f.status }}</span>
-      {{ confidence(f, every=true) }}</div>
+      {{ kind_pill(f.kind) }}{{ confidence(f, every=true) }}</div>
     <h1>{{ f.title }}</h1>
     <div class="meta"><span>{{ f.scanner }}</span><span class="mono">{{ f.rule_id }}</span>
       {% if f.file %}<span class="mono">{{ f.file }}{% if f.line %}:{{ f.line }}{% endif %}</span>{% endif %}</div>
@@ -33,6 +33,8 @@
 {% elif f.status == "suppressed" and f.suppression_reason == "scanner_turned_off" %}
 <p class="alert warn small"><span>{{ f.suppression_note }} {{ f.suppressed_by }} turned it off
   (<a href="/scanners">Scanners</a>); turned on again, this opens again.</span></p>
+{% elif f.status == "suppressed" and f.suppression_reason == "scanner_removed" %}
+<p class="alert warn small"><span>{{ f.suppression_note }} If a later version has {{ f.scanner }} again, this opens again.</span></p>
 {% elif f.status == "suppressed" %}
 <p class="alert warn small">{{ (f.suppression_reason or "")|replace("_", " ")|capitalize }} by {{ f.suppressed_by }}
   {%- if by_rule %}, for this rule in files matching <code>{{ by_rule.pattern }}</code>
@@ -91,6 +93,8 @@
         {% if f.fixed_at %}<dt>Fixed</dt><dd>{{ since(f.fixed_at, now) }}</dd>{% endif %}
         {% if f.confidence %}<dt>Confidence</dt><dd>{{ f.confidence|capitalize }}: how sure {{ f.scanner }} is that
           this rule finds a real problem.{% if f.confidence == "low" %} What it flags is often fine: worth a look before acting on it.{% endif %}</dd>{% endif %}
+        {% if f.kind != "security" %}<dt>Counts as</dt><dd>{% if f.kind == "bug" %}A bug, not a security problem: it costs the grade a
+          quarter of its severity's points and never caps it.{% else %}Code quality: it costs the grade nothing.{% endif %}</dd>{% endif %}
         {% if f.category %}<dt>Category</dt><dd>{{ f.category }}</dd>{% endif %}
         {% if f.reported_severity and f.reported_severity != f.severity %}<dt>Severity</dt><dd>{{ f.severity|capitalize }},
           as this rule is set for every repository{% if rule_setting %}: {{ rule_setting.note }}{% endif %}.

@@ -109,6 +109,12 @@ def _severity(result: dict, rule: dict, floor: str | None) -> str:
     return sev
 
 
+def _tags(rule: dict) -> tuple[str, ...]:
+    props = rule.get("properties")
+    tags = props.get("tags") if isinstance(props, dict) else None
+    return tuple(t for t in tags if isinstance(t, str)) if isinstance(tags, list) else ()
+
+
 CONFIDENCES = ("high", "medium", "low")
 _CONFIDENCE_TAG = re.compile(r"(high|medium|low) confidence", re.IGNORECASE)
 
@@ -247,6 +253,7 @@ def parse(
                     confidence=_confidence(res, rule),
                     vulns=vuln,
                     details=details,
+                    tags=_tags(rule),
                 )
             )
     return out

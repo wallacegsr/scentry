@@ -97,6 +97,7 @@ class Settings(BaseSettings):
     # it is read as a level (level_for_score), and the notifier warns.
     _notify_score_was: str | None = PrivateAttr(default=None)
     notify_min_severity: Literal["critical", "high", "medium", "low"] = "high"  # my code
+    notify_bugs: bool = False  # my code: bugs and code quality too, not only security
     notify_clean_updates: bool = False  # also announce offered updates that look fine
     notify_failures: bool = True  # a target whose scans start failing
     notify_max_wait_minutes: int = 15  # wait for the queue to drain, at most this long

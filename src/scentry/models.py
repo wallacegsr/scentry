@@ -23,6 +23,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 PROFILES = ("owned", "ha")
 SEVERITIES = ("critical", "high", "medium", "low", "info")
 SEVERITY_RANK = {s: i for i, s in enumerate(SEVERITIES)}
+KINDS = ("security", "bug", "quality")  # what a finding is about (Finding.kind)
 
 
 def utcnow() -> datetime.datetime:
@@ -68,6 +69,7 @@ class Target(Base):
     # ha: announce Exposure from this level (medium, high), or "none": only threats.
     notify_exposure: Mapped[str | None] = mapped_column(String(10), default=None)
     notify_min_severity: Mapped[str | None] = mapped_column(String(10), default=None)  # owned
+    notify_bugs: Mapped[bool | None] = mapped_column(default=None)  # owned: bugs too
     notify_clean_updates: Mapped[bool | None] = mapped_column(default=None)  # ha, installed
     notify_failures: Mapped[bool | None] = mapped_column(default=None)
 
@@ -219,6 +221,10 @@ class Finding(Base):
     # `severity` for every repository, and this is what's left when it no longer does.
     reported_severity: Mapped[str | None] = mapped_column(String(10), default=None)
     category: Mapped[str] = mapped_column(String(50), default="")
+    # What it's about: "security", "bug" (code that fails, or is slow) or "quality" (style,
+    # upkeep). A bug costs the grade a quarter of its points, quality none (findings.WEIGHTS).
+    kind: Mapped[str] = mapped_column(String(10), default="security",
+                                      server_default="security")  # fmt: skip
     file: Mapped[str | None] = mapped_column(String(1000), default=None)
     line: Mapped[int | None] = mapped_column(default=None)
     evidence: Mapped[str | None] = mapped_column(Text, default=None)  # untrusted text

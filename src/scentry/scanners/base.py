@@ -11,6 +11,25 @@ from typing import Any
 
 from scentry import proc, sarif
 from scentry.config import Settings
+from scentry.models import SEVERITY_RANK
+
+# A run's detail when its scanner is off: such a run never looked at the code.
+OFF_IN_SETTINGS = "disabled in settings"
+OFF_IN_PORTAL = "turned off (System, Scanners)"
+
+
+@dataclass(frozen=True)
+class Info:
+    """A scanner as the portal's Scanners page shows it, and where its releases are."""
+
+    title: str
+    looks_for: str
+    rules: str  # where its rules or data come from, and how fresh they are
+    url: str
+    source: tuple[str, str]  # ("pypi", project) or ("github", owner/repo)
+    command: tuple[str, ...] = ()  # prints its version; none: barkley.about()
+    also: str = ""  # what else goes when it's turned off
+    optional: bool = False  # off until it's turned on in the portal
 
 
 @dataclass(slots=True)
@@ -37,6 +56,10 @@ class RawFinding:
     # What the scanner says about its rule beyond this result: {"about": text, "url":
     # https documentation}. Kept on the finding (Finding.details).
     details: dict | None = None
+    # security | bug | quality (Finding.kind).
+    kind: str = "security"
+    # The rule's tags in the scanner's report, for ToolScanner.rate(). Not kept.
+    tags: tuple[str, ...] = ()
 
 
 @dataclass(slots=True)
@@ -76,9 +99,25 @@ class ScanContext:
     history_only: set[tuple[str, str, int]] = field(default_factory=set)
 
 
+def looked(run: dict[str, Any]) -> bool:
+    """Whether a run (as a scan keeps it) was the scanner's own: not one that was off."""
+    return run.get("detail") not in (OFF_IN_SETTINGS, OFF_IN_PORTAL)
+
+
+def not_security(f: RawFinding, kind: str) -> None:
+    """Mark a finding as a bug or as code quality. Linters call nearly everything an
+    "error", which says a check should fail, not how bad it is: so it's medium at most,
+    unless the scanner's rate() then says otherwise."""
+    f.kind = kind
+    if SEVERITY_RANK[f.severity] < SEVERITY_RANK["medium"]:
+        f.severity = "medium"
+
+
 class Scanner:
     name: str = ""
     executable: str = ""
+    kind: str = "security"  # what it finds; rate() can tell a rule apart
+    info: Info | None = None  # every scanner in the registry has one
 
     def applies(self, ctx: ScanContext) -> bool:
         return True
@@ -87,10 +126,49 @@ class Scanner:
         raise NotImplementedError
 
 
-class SarifScanner(Scanner):
-    """A command-line tool that reports in SARIF."""
+class ToolScanner(Scanner):
+    """A command-line tool that writes a report. command() runs it and read() turns the
+    report into findings; rate() has the last word on what each is and how bad."""
 
     report_on_stdout = False
+    report_type = "json"  # the report file's extension
+
+    def command(self, ctx: ScanContext, out: Path) -> list[str]:
+        raise NotImplementedError
+
+    def not_applicable(self, res: proc.Result) -> bool:
+        return False
+
+    def read(self, text: str, ctx: ScanContext) -> list[RawFinding]:
+        """The report's findings. Everything in it is untrusted text: clean it
+        (sarif.clean, sarif.evidence)."""
+        raise NotImplementedError
+
+    def rate(self, f: RawFinding) -> None:
+        """Set a finding's severity, kind or confidence where the report doesn't say it,
+        or says it in the tool's own way."""
+
+    def run(self, ctx: ScanContext) -> ScannerRun:
+        out = ctx.out_dir / f"{self.name}.{self.report_type}"
+        res = proc.run(self.command(ctx, out), cwd=ctx.tree, timeout=ctx.settings.scanner_timeout)
+        if self.not_applicable(res):
+            return ScannerRun(self.name, "not_applicable")
+        try:
+            found = self.read(res.stdout if self.report_on_stdout else out.read_text("utf-8"), ctx)
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            tail = res.stderr.strip()[-400:]
+            return ScannerRun(self.name, "error", f"no report (exit {res.returncode}): {tail}")
+        for f in found:
+            if self.kind != "security":
+                not_security(f, self.kind)
+            self.rate(f)
+        return ScannerRun(self.name, "ok", findings=found)
+
+
+class SarifScanner(ToolScanner):
+    """A command-line tool that reports in SARIF."""
+
+    report_type = "sarif"
     severity_floor: str | None = None  # e.g. a leaked secret is never below "high"
     # Keep every line a result spans (a few at most), read from the file, where its
     # snippet has fewer. Never for secrets: a key can span lines.
@@ -99,37 +177,22 @@ class SarifScanner(Scanner):
     # Never for secrets: the next line can hold more of one.
     after_lines = 0
 
-    def command(self, ctx: ScanContext, out: Path) -> list[str]:
-        raise NotImplementedError
-
-    def not_applicable(self, res: proc.Result) -> bool:
-        return False
-
     def prepare(self, doc: Any, ctx: ScanContext) -> None:
         """A look at the report, to change it where needed, before it is read."""
 
-    def run(self, ctx: ScanContext) -> ScannerRun:
-        out = ctx.out_dir / f"{self.name}.sarif"
-        res = proc.run(self.command(ctx, out), cwd=ctx.tree, timeout=ctx.settings.scanner_timeout)
-        if self.not_applicable(res):
-            return ScannerRun(self.name, "not_applicable")
-        try:
-            doc = json.loads(res.stdout if self.report_on_stdout else out.read_text("utf-8"))
-        except (OSError, ValueError):
-            tail = res.stderr.strip()[-400:]
-            return ScannerRun(self.name, "error", f"no report (exit {res.returncode}): {tail}")
+    def read(self, text: str, ctx: ScanContext) -> list[RawFinding]:
+        doc = json.loads(text)
         self.prepare(doc, ctx)
-        findings = sarif.parse(doc, self.name, ctx.tree, floor=self.severity_floor,
-                               whole_lines=self.whole_lines, after=self.after_lines)  # fmt: skip
-        return ScannerRun(self.name, "ok", findings=findings)
+        return sarif.parse(doc, self.name, ctx.tree, floor=self.severity_floor,
+                           whole_lines=self.whole_lines, after=self.after_lines)  # fmt: skip
 
 
 def execute(scanner: Scanner, ctx: ScanContext) -> ScannerRun:
     """Run one scanner; a missing tool, crash or timeout becomes a state, not an exception."""
     if scanner.name in ctx.settings.disabled_scanners:
-        return ScannerRun(scanner.name, "not_applicable", "disabled in settings")
+        return ScannerRun(scanner.name, "not_applicable", OFF_IN_SETTINGS)
     if scanner.name in ctx.off:
-        return ScannerRun(scanner.name, "not_applicable", "turned off (System, Scanners)")
+        return ScannerRun(scanner.name, "not_applicable", OFF_IN_PORTAL)
     try:
         if not scanner.applies(ctx):
             return ScannerRun(scanner.name, "not_applicable")

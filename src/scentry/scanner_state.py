@@ -4,7 +4,10 @@ runner's image, and the newest one released.
 Turning a scanner off in the portal stops it running on repositories and suppresses the
 findings it has there, until it's on again (findings.Standing). Barkley is the only scanner
 of Home Assistant apps, so those are still scanned with it. SCENTRY_DISABLED_SCANNERS, in
-the runner's settings, turns one off everywhere, and the portal can only show that.
+the runner's settings, turns one off everywhere, and the portal can only show that. An
+optional scanner (scanners.base.Info) is off until someone turns it on, and scans don't
+list it before. A scanner a newer Scentry no longer has leaves findings nothing would ever
+mark fixed: the runner suppresses those when it starts.
 
 The runner notes each scanner's version when it starts, and once a day
 (SCENTRY_SCANNER_CHECK_HOURS), with nothing queued, asks GitHub or PyPI for the newest
@@ -22,15 +25,15 @@ import re
 import subprocess
 import urllib.error
 import urllib.request
-from dataclasses import dataclass
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from scentry import deps, findings, proc
+from scentry import deps, findings, proc, scanners
 from scentry.config import Settings
 from scentry.models import ScannerState, utcnow
 from scentry.scanners import barkley
+from scentry.scanners.base import Info
 
 log = logging.getLogger(__name__)
 RETRY = datetime.timedelta(hours=1)  # after a check that got no answer
@@ -42,42 +45,8 @@ MAX_BYTES = 20_000_000  # PyPI lists every file of every release
 _VERSION = re.compile(r"\bv?(\d{1,6}(?:\.\d{1,6}){1,3}(?:[a-z]{1,4}\d{1,4})?)\b")
 
 
-@dataclass(frozen=True)
-class Info:
-    title: str
-    looks_for: str
-    rules: str  # where its rules or data come from, and how fresh they are
-    url: str
-    source: tuple[str, str]  # ("pypi", project) or ("github", owner/repo)
-    command: tuple[str, ...] = ()  # prints its version; none: barkley.about()
-    also: str = ""  # what else goes when it's turned off
-
-
-SCANNERS: dict[str, Info] = {
-    "semgrep": Info("Semgrep", "Insecure code patterns, most languages",
-                    "Fetched from semgrep.dev for each scan", "https://semgrep.dev",
-                    ("pypi", "semgrep"), ("semgrep", "--version")),
-    "gitleaks": Info("Gitleaks", "Secrets, through the git history", "Part of its version",
-                     "https://github.com/gitleaks/gitleaks",
-                     ("github", "gitleaks/gitleaks"), ("gitleaks", "version"),
-                     "With it off, a secret another scanner's finding quotes isn't blanked: "
-                     "it's kept there as it is, and sent to the AI's model with it."),
-    "osv-scanner": Info("OSV-Scanner", "Known-vulnerable dependencies",
-                        "Asked of osv.dev for each scan", "https://github.com/google/osv-scanner",
-                        ("github", "google/osv-scanner"), ("osv-scanner", "--version")),
-    "trivy": Info("Trivy", "Dockerfile, compose, Kubernetes and Terraform misconfiguration",
-                  "Its checks, downloaded again as they get old", "https://trivy.dev",
-                  ("github", "aquasecurity/trivy"), ("trivy", "--version")),
-    "zizmor": Info("zizmor", "GitHub Actions workflow weaknesses", "Part of its version",
-                   "https://github.com/zizmorcore/zizmor",
-                   ("pypi", "zizmor"), ("zizmor", "--version")),
-    "bandit": Info("Bandit", "Python-specific issues", "Part of its version",
-                   "https://bandit.readthedocs.io", ("pypi", "bandit"), ("bandit", "--version")),
-    "barkley": Info("Barkley", "Home Assistant integrations and cards",
-                    "Its checks are part of its version; advisories are asked of osv.dev",
-                    "https://github.com/ha-barkley/ha-barkley",
-                    ("github", "ha-barkley/ha-barkley")),
-}  # fmt: skip
+# Each scanner's own description (scanners/tools.py), by name.
+SCANNERS: dict[str, Info] = {name: cls.info for name, cls in scanners.SCANNERS.items() if cls.info}
 
 
 def rows(session: Session, make: bool = True) -> dict[str, ScannerState]:
@@ -85,7 +54,7 @@ def rows(session: Session, make: bool = True) -> dict[str, ScannerState]:
     have = {r.name: r for r in session.scalars(select(ScannerState))}
     for name in SCANNERS:
         if name not in have:
-            have[name] = ScannerState(name=name, off=False, env_off=False)
+            have[name] = ScannerState(name=name, off=SCANNERS[name].optional, env_off=False)
             if make:
                 session.add(have[name])
     session.flush()
@@ -93,8 +62,8 @@ def rows(session: Session, make: bool = True) -> dict[str, ScannerState]:
 
 
 def turned_off(session: Session) -> set[str]:
-    """The scanners turned off in the portal."""
-    return set(session.scalars(select(ScannerState.name).where(ScannerState.off)))
+    """The scanners that are off in the portal: turned off, or optional and never on."""
+    return {name for name, row in rows(session, make=False).items() if row.off}
 
 
 def switch(session: Session, name: str, off: bool, user: str) -> int:
@@ -144,7 +113,10 @@ def _installed(name: str) -> tuple[str | None, str | None]:
 
 
 def probe(session: Session, settings: Settings) -> None:
-    """Note each scanner's version, and whether the settings turn it off."""
+    """Note each scanner's version, and whether the settings turn it off. And put away the
+    findings of the scanners this Scentry no longer has."""
+    if n := findings.apply_scanners_there(session, set(SCANNERS)):
+        log.info("%d findings follow the scanners this Scentry has", n)
     for name, row in rows(session).items():
         row.installed, row.problem = _installed(name)
         row.env_off, row.probed_at = name in settings.disabled_scanners, utcnow()

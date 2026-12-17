@@ -384,10 +384,15 @@ def _dependency_facts(found: list[Finding]) -> list[str]:
     return lines
 
 
+NOT_SECURITY = {"bug": "a bug", "quality": "code quality"}
+
+
 def _finding_lines(f: Finding, *, evidence: int) -> list[str]:
     where = f"{f.file}:{f.line}" if f.file and f.line else f.file or ""
     lines = [f"Finding: [{f.severity}] {clean(f.title, 300)}",
              f"Scanner and rule: {f.scanner}, {clean(f.rule_id, 300)}"]  # fmt: skip
+    if f.kind in NOT_SECURITY:
+        lines.append(f"What it's about: {NOT_SECURITY[f.kind]}, not security")
     if f.category:
         lines.append(f"Category: {clean(f.category, 50)}")
     if f.confidence:
@@ -568,7 +573,7 @@ def _confidence(found: list[Finding]) -> str | None:
     return max(rated, key=sarif.CONFIDENCES.index) if rated else None
 
 
-def _plural(n: int, word: str) -> str:
+def _plural(n: float, word: str) -> str:
     return f"{n} {word}{'' if n == 1 else 's'}"
 
 
@@ -594,8 +599,8 @@ class _Entry:
         return len(self.issues) if self.package else self.issues[0].count
 
     @property
-    def cost(self) -> int:
-        return sum(i.deduction for i in self.issues)
+    def cost(self) -> float:
+        return findings.deducted(self.issues)
 
     @property
     def found(self) -> list[Finding]:
@@ -661,6 +666,8 @@ def _detailed(e: _Entry, *, scored: bool, examples: bool) -> list[str]:
              f"Found in {_plural(issue.count, 'place')}{where}{cost}"]  # fmt: skip
     if files:
         lines.append(f"Folders: {_folders(group)}")
+    if issue.kind in NOT_SECURITY and not examples:
+        lines.append(f"What it's about: {NOT_SECURITY[issue.kind]}, not security")
     if sure := _confidence(group):
         lines.append(f"The scanner's confidence in this rule: {sure}")
     also = [a for a in issue.also if a != f"{issue.scanner}: {issue.rule_id}"]
@@ -692,7 +699,9 @@ def _brief(e: _Entry) -> str:
     issue = e.issues[0]
     where = f", under {_folders(e.groups[0])}" if any(f.file for f in e.groups[0]) else ""
     sure = f", {c} confidence" if (c := _confidence(e.groups[0])) else ""
-    return f"- [{issue.severity}] {_named(issue)}: {_plural(issue.count, 'place')}{sure}{where}"
+    about = f", {NOT_SECURITY[issue.kind]}" if issue.kind in NOT_SECURITY else ""
+    return (f"- [{issue.severity}] {_named(issue)}: {_plural(issue.count, 'place')}"
+            f"{about}{sure}{where}")  # fmt: skip
 
 
 def _by_rule(found: list[Finding], texts: Texts, *, scored: bool) -> list[str]:
@@ -717,24 +726,28 @@ def _by_rule(found: list[Finding], texts: Texts, *, scored: bool) -> list[str]:
                      f"critical finding keeps the score at {findings.CAP_CRITICAL} or below, an "
                      f"open high one at {findings.CAP_HIGH} or below. It is never below "
                      "0.")  # fmt: skip
+        if any(i.kind in NOT_SECURITY for i in issues):
+            lines.append("That is for security. A rule about a bug costs a quarter of it and "
+                         "one about code quality nothing, and neither keeps the score at or "
+                         "below anything. The score is rounded to a whole number.")
         off: Counter = Counter()
         rules: Counter = Counter()
         for i in issues:
             off[i.counted] += i.deduction
             rules[i.counted] += 1
+        total = findings.deducted(issues)
         lines.append("Points taken off, by the severity counted: " + "; ".join(
-            f"{_plural(rules[s], s + ' rule')}, {off[s]} points"
+            f"{_plural(rules[s], s + ' rule')}, {findings.whole(off[s])} points"
             for s in findings.DEDUCTIONS if rules[s])
-            + f"; {sum(off.values())} in all.")  # fmt: skip
+            + f"; {total} in all.")  # fmt: skip
         # Worked out here, so a review copies the totals instead of adding them up.
         dep = {(i.scanner, i.rule_id) for i in issues
                if any((f.vulns or {}).get("package")
                       for f in by_rule.get((i.scanner, i.rule_id), []))}  # fmt: skip
-        from_deps = sum(i.deduction for i in issues if (i.scanner, i.rule_id) in dep)
-        own = sum(i.deduction for i in issues) - from_deps
+        from_deps = findings.deducted([i for i in issues if (i.scanner, i.rule_id) in dep])
+        own = findings.whole(total - from_deps)
         lines.append(f"Of those: {from_deps} points from vulnerable dependencies, {own} from "
                      "the repository's own files and settings.")  # fmt: skip
-        total = sum(i.deduction for i in issues)
         if total > 100:
             lines.append(f"The points taken off ({total}) are more than 100, so the score "
                          "stops at 0: it says the list is long, not how long.")  # fmt: skip

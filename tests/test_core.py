@@ -14,6 +14,7 @@ from sqlalchemy import select
 from scentry import acquire, db, findings, pipeline, sarif, worker
 from scentry.config import Settings
 from scentry.models import Finding, RuleSuppression, Scan, Target, utcnow
+from scentry.scanners import SCANNERS
 from scentry.scanners.barkley import Barkley, is_ha_repo
 from scentry.scanners.base import RawFinding, ScanContext, Scanner, ScannerRun
 
@@ -194,7 +195,8 @@ def test_target_removed_during_its_scan(session, settings, tmp_path):
     assert session.scalars(select(Finding)).all() == []
 
 
-def test_lifecycle(session, settings, tmp_path):
+def test_lifecycle(session, settings, tmp_path, monkeypatch):
+    monkeypatch.setitem(SCANNERS, "fake", Fake)
     src = tmp_path / "repo"
     src.mkdir()
     (src / "a.py").write_text("x\n")
@@ -804,7 +806,8 @@ def test_path_patterns():
     assert findings.path_matches("tests/", None) is False
 
 
-def test_a_rule_suppression_takes_in_what_scans_open_there(session):
+def test_a_rule_suppression_takes_in_what_scans_open_there(session, monkeypatch):
+    monkeypatch.setitem(SCANNERS, "fake", Fake)
     target = Target(name="repo", profile="owned", source="/nowhere")
     session.add(target)
     session.flush()

@@ -119,7 +119,7 @@
       {%- if scanners.problems %}<span class="pill bad">{{ scanners.problems }} not working</span>
       {%- elif scanners.newer %}<span class="pill accent">{{ scanners.newer }} newer version{{ "s" if scanners.newer != 1 }}</span>{% endif %}</div>
     <div class="card-body">
-      <p class="small">{{ scanners.on }} on{% if scanners.off %}, {{ scanners.off }} off{% endif %}.</p>
+      <p class="small">{{ scanners.on }} on{% if scanners.off %}, {{ scanners.off }} off{% endif %}{% if scanners.optional %}, {{ scanners.optional }} optional{% endif %}.</p>
       <p class="muted small">What each looks for, its version and the newest one released, and turning one off for every
         repository.</p>
     </div>

@@ -27,7 +27,7 @@ from scentry import proc, sarif
 from scentry.models import SEVERITY_RANK, utcnow
 from scentry.readings import clean as clean_readings
 from scentry.readings import valid as valid_readings
-from scentry.scanners.base import RawFinding, ScanContext, Scanner, ScannerRun
+from scentry.scanners.base import Info, RawFinding, ScanContext, Scanner, ScannerRun
 
 # 2 is what `scan -o` writes since 0.15.1: the readings in place of the 0-100 score. The
 # reports in its store, which a re-check gives, are still 1.
@@ -73,6 +73,10 @@ def is_ha_repo(tree) -> bool:
 class Barkley(Scanner):
     name = "barkley"
     executable = "sniff-test"
+    info = Info("Barkley", "Home Assistant integrations and cards",
+                "Its checks are part of its version; advisories are asked of osv.dev",
+                "https://github.com/ha-barkley/ha-barkley",
+                ("github", "ha-barkley/ha-barkley"))  # fmt: skip
 
     def applies(self, ctx: ScanContext) -> bool:
         return ctx.profile == "ha" or (ctx.tree is not None and is_ha_repo(ctx.tree))

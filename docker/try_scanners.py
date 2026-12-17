@@ -26,7 +26,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from scentry import db, proc, readings
+from scentry import db, proc, readings, scanner_state
 from scentry.config import Settings
 from scentry.models import Scan, Target, utcnow
 from scentry.pipeline import run_scan
@@ -209,6 +209,9 @@ def main() -> int:
                             ha_network="home")  # fmt: skip
         db.configure(settings.database_url)
         with db.SessionLocal() as session:
+            for row in scanner_state.rows(session).values():
+                row.off = False  # the optional ones too
+            session.commit()
             print("A repository:")
             problems = try_repo(session, settings, tmp, names)
             if "barkley" in names:
