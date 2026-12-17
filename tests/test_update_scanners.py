@@ -57,8 +57,8 @@ class Web:
                     sums += f"{digest}  {name}\n"
                 if assets:
                     self.pages[base + s.sums.format(v=tag.lstrip("v"))] = sums.encode()
-                self.pages[f"{upd.API}{s.repo}/commits/{tag}"] = json.dumps(
-                    {"sha": hashlib.sha1(tag.encode()).hexdigest()}).encode()  # noqa: S324
+                sha = hashlib.sha1(tag.encode(), usedforsecurity=False).hexdigest()
+                self.pages[f"{upd.API}{s.repo}/commits/{tag}"] = json.dumps({"sha": sha}).encode()
                 listed.append({"tag_name": tag, "published_at": at, "draft": False,
                                "prerelease": False, "assets": assets, **extra})  # fmt: skip
             self.pages[f"{upd.API}{s.repo}/releases?per_page=50"] = json.dumps(listed).encode()
@@ -90,10 +90,11 @@ def test_newer_releases_are_taken(upd, tree):
     for block, name in ((amd, "trivy_99.1.0_Linux-64bit.tar.gz"),
                         (arm, "trivy_99.1.0_Linux-ARM64.tar.gz")):  # fmt: skip
         assert f"tv_sha={hashlib.sha256(f'v99.1.0 {name}'.encode()).hexdigest()}" in block
-    commit = hashlib.sha1(b"v99.0.0").hexdigest()  # noqa: S324
+    commit = hashlib.sha1(b"v99.0.0", usedforsecurity=False).hexdigest()
     assert f"ARG GITLEAKS_COMMIT={commit}\n" in text
     barkley = (tree / upd.BARKLEY).read_text(encoding="utf-8")
-    assert "(v99.0.1)" in barkley and hashlib.sha1(b"v99.0.1").hexdigest() in barkley  # noqa: S324
+    pinned = hashlib.sha1(b"v99.0.1", usedforsecurity=False).hexdigest()
+    assert "(v99.0.1)" in barkley and pinned in barkley
     said = upd.summary(changes, problems)
     assert said.startswith("Update Trivy to 99.1.0, Gitleaks to 99.0.0, Barkley to 99.0.1\n")
     assert "a new major version" in said
