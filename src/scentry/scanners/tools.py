@@ -63,7 +63,7 @@ class Gitleaks(SarifScanner):
             f.fingerprint_hint = f.fingerprint_hint or "REDACTED"
             at = _COMMIT_IN.search(f.message or "")
             if at and (at[1], f.file, f.line) in ctx.history_only:
-                # For the AI's model: not in the version scanned (ai.HISTORY_NOTE).
+                # For the AI's model: not in the version scanned (note.history).
                 f.details = {**(f.details or {}), "history_only": True}
         if ctx.shallow and run.state == "ok":
             run.detail = "the latest commit's files only: older commits weren't fetched"

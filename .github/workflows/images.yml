@@ -3,7 +3,7 @@
 # can't build through its agent).
 #   push to main  -> :latest and :sha-<commit>
 #   tag vX.Y.Z    -> :X.Y.Z and :X.Y
-# Pull requests run the tests only.
+# Pull requests, and any other branch it's started on, run the tests only.
 name: images
 
 on:
@@ -70,7 +70,7 @@ jobs:
   build:
     name: ${{ matrix.image }}
     needs: test
-    if: github.event_name != 'pull_request'
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     permissions:
       contents: read

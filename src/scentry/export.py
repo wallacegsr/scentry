@@ -28,7 +28,16 @@ from sqlalchemy.orm import Session
 
 from scentry import __version__
 from scentry.findings import issues
-from scentry.models import SEVERITY_RANK, AiNote, Finding, RuleSuppression, Scan, Target, utcnow
+from scentry.models import (
+    SEVERITY_RANK,
+    AiNote,
+    Finding,
+    Prompt,
+    RuleSuppression,
+    Scan,
+    Target,
+    utcnow,
+)
 
 FORMAT = 1
 SCANS_PER_TARGET = 20
@@ -119,16 +128,20 @@ def scan_dict(s: Scan, *, report: bool = True) -> dict[str, Any]:
 
 
 def _answers(session: Session, kind: str, ids: list[int]) -> dict[int, list[dict]]:
-    """Every model's finished answer about these findings or scans, in slot order."""
+    """Every model's finished answer about these findings or scans, in slot order; one to
+    a prompt of the admin's own says which ("prompt"), after the others."""
     if not ids:
         return {}
-    rows = session.scalars(select(AiNote).where(
+    rows = session.execute(select(AiNote, Prompt.name).outerjoin(
+        Prompt, Prompt.id == AiNote.prompt_id).where(
         AiNote.kind == kind, AiNote.subject_id.in_(ids), AiNote.status == "done",
-        AiNote.result.is_not(None)).order_by(AiNote.subject_id, AiNote.slot))  # fmt: skip
+        AiNote.result.is_not(None)).order_by(
+        AiNote.subject_id, AiNote.prompt_id, AiNote.slot))  # fmt: skip
     out: dict[int, list[dict]] = {}
-    for n in rows:
+    for n, prompt in rows:
+        own = {"prompt": prompt, "prompt_version": n.prompt_version} if n.prompt_id else {}
         out.setdefault(n.subject_id, []).append({
-            "model": n.model, "slot": n.slot, "finished_at": _iso(n.finished_at),
+            "model": n.model, "slot": n.slot, "finished_at": _iso(n.finished_at), **own,
             # Written by an AI model from what the scanners recorded: it can be wrong.
             "answer": n.result})  # fmt: skip
     return out

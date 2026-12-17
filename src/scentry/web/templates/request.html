@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}What a model is sent · Scentry{% endblock %}
+{% block main %}
+<nav class="crumbs"><a href="{{ back }}">{{ what }}</a><span class="sep">›</span><span>What a model is sent</span></nav>
+
+<div class="page-head">
+  <div class="title">{{ icon("eye", 26) }}
+    <div><h1>What a model is sent</h1>
+      <div class="sub">{% if asked %}When asked "{{ asked.name }}" about{% else %}When asked about{% endif %} {{ what }}, as things stand now. Opening this page sends nothing.</div></div>
+  </div>
+</div>
+
+{% if elsewhere %}<p class="muted small">For a model elsewhere, e-mail and private network addresses, home folder names, a private repository's
+  name and the words in SCENTRY_AI_PRIVATE_WORDS are taken out of this first.</p>{% endif %}
+
+<section class="card">
+  <div class="card-head"><h2>Instructions</h2><a class="small" href="/prompts#builtin">Change them</a></div>
+  <div class="card-body"><pre class="prompt">{{ system }}</pre></div>
+</section>
+<section class="card">
+  <div class="card-head"><h2>Request</h2><span class="muted small">{{ text|length }} characters</span></div>
+  <div class="card-body"><pre class="prompt">{{ text }}</pre></div>
+</section>
+{% endblock %}

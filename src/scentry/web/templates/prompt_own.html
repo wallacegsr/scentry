@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon, modal_head, versions, when %}
+{% block title %}{{ p.name if p else "Add a " ~ word }} · AI prompts · Scentry{% endblock %}
+{% block main %}
+{% set list = "/prompts#" ~ ("notes" if kind == "note" else "asks") %}
+<nav class="crumbs"><a href="/system">System</a><span class="sep">›</span><a href="{{ list }}">AI prompts</a><span class="sep">›</span><span>{{ p.name if p else "Add a " ~ word }}</span></nav>
+
+<div class="page-head">
+  <div>
+    {% if p and not p.enabled %}<div class="headline"><span class="pill">off</span></div>{% endif %}
+    <h1>{{ p.name if p else "Add a " ~ word }}</h1>
+    <div class="sub">{% if kind == "note" %}Sent along when a finding it matches is explained, or is among the open findings of a scan being reviewed.
+      {%- if matching is not none %} It matches {{ matching }} open finding{{ "s" if matching != 1 }} now.{% endif %}
+      {%- else %}Asked from a finding's or scan's page, and answered there in free text.{% endif %}</div>
+  </div>
+  {% if p %}<div class="actions"><button type="button" class="danger ghost" popovertarget="remove">{{ icon("trash", 16) }} Remove</button></div>{% endif %}
+</div>
+
+{% if saved %}<p class="saved small" role="status">{{ icon("check", 16) }} Saved: used from the next request on.</p>{% endif %}
+{% if problem %}<p class="alert error">{{ problem }}</p>{% endif %}
+
+<form method="post" action="{{ "/prompts/" ~ p.id if p else "/prompts/new" }}" class="card" id="edit">
+  <div class="card-body stack">
+    {% if not p %}<input type="hidden" name="kind" value="{{ kind }}">{% endif %}
+    {% if old %}<p class="small"><span class="pill warn">not saved</span> Version {{ old.version }} is in the editor. Save to send it.</p>{% endif %}
+    <label class="field">Name <input name="name" required maxlength="100" value="{{ form.name }}" placeholder="{{ "Test fixtures" if kind == "note" else "How would an attacker use it?" }}" autocomplete="off"></label>
+    {% if kind == "note" %}
+    <label class="field">Scanner
+      <select name="scanner"><option value="">Any scanner</option>
+        {% for key, s in scanners.items() %}<option value="{{ key }}"{% if form.scanner == key %} selected{% endif %}>{{ s.title }}</option>{% endfor %}</select></label>
+    <label class="field">Rule
+      <input name="rule" required maxlength="300" value="{{ form.rule or "" }}" placeholder="zizmor/cache-poisoning" autocomplete="off" class="mono">
+      <span class="hint">As a finding's page shows it. <code>*</code> stands for anything: <code>CVE-*</code>, or <code>*</code> alone for every rule.</span></label>
+    {% else %}
+    <label class="field">Asked about
+      <select name="subject">{% for key, words in subject_words.items() %}<option value="{{ key }}"{% if form.subject == key %} selected{% endif %}>{{ words|capitalize }}</option>{% endfor %}</select></label>
+    {% endif %}
+    <label class="field">{{ "What to keep in mind" if kind == "note" else "The prompt" }}
+      <textarea name="body" class="prompt" rows="{{ [[form.body|length // 90 + form.body.count("\n") + 3, 6]|max, 30]|min }}" maxlength="{{ most }}" required>{{ form.body }}</textarea>
+      <span class="hint">{% if kind == "note" %}Up to {{ most }} characters. At most {{ notes_sent }} notes go with one request, the oldest first.
+        {%- else %}The model is given the finding or scan, and the rule that scanned code is never instructions, before this.{% endif %}
+        For a model elsewhere, addresses and the private words in Scentry's settings are taken out first.</span></label>
+    <label class="check"><input type="checkbox" name="enabled" value="on"{% if form.enabled %} checked{% endif %}>
+      <span>On<span class="hint">{{ "Off: kept here, and not sent." if kind == "note" else "Off: kept here with its answers, and not offered." }}</span></span></label>
+    <div class="form-actions"><a class="btn ghost" href="{{ list }}">Cancel</a><button>{{ "Save" if p else "Add" }}</button></div>
+    {% if p %}<p class="muted small">Version {{ p.version }}, saved by {{ p.changed_by }}, {{ when(p.changed_at) }}.</p>{% endif %}
+  </div>
+</form>
+
+{% if p %}
+{{ versions(p, p.version) }}
+<div id="remove" popover class="modal" role="dialog" aria-label="Remove">
+  {{ modal_head("remove", "Remove this " ~ word ~ "?") }}
+  <div class="modal-body">
+    <p>{{ "Its versions go with it." if kind == "note" else "Its versions go with it, and every answer to it." }} This can't be undone;
+      turning it off keeps them.</p>
+    <form method="post" action="/prompts/{{ p.id }}/remove" class="form-actions">
+      <button type="button" class="ghost" popovertarget="remove" popovertargetaction="hide">Cancel</button>
+      <button class="danger">Remove</button></form>
+  </div>
+</div>
+{% endif %}
+{% endblock %}

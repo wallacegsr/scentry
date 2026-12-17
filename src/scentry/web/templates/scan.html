@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import icon, ai_answers, result, sev, since, when, th, search %}
+{% from "_macros.html" import icon, ai_answers, own_answers, result, sev, since, when, th, search %}
 {% from "_app.html" import sections, popularity %}
 {% block title %}Scan {{ scan.id }} · {{ target.name }} · Scentry{% endblock %}
 {% block main %}
@@ -57,6 +57,15 @@
     {{ ai_answers(ai, "/scans/" ~ scan.id ~ "/review", "Review", "review",
                   "what the scanners recorded about this scan (findings, messages and the short code excerpts kept with them) and says what matters most") }}
   </div>
+  <div class="card-foot small"><a href="/scans/{{ scan.id }}/request">What a model is sent</a> · <a href="/prompts">AI prompts</a></div>
+</section>
+{% endif %}
+{% if scan.status == "done" and (own.rows or (own.prompts and ai.models)) %}
+<section class="card" id="own">
+  <div class="card-head"><h2>{{ icon("spark", 16) }} Your prompts</h2></div>
+  <div class="card-body">{{ own_answers(own, ai, "/scans/" ~ scan.id ~ "/prompt") }}</div>
+  {% if own.prompts %}<div class="card-foot small">What a model is sent:
+    {% for p in own.prompts %}<a href="{{ "/scans/" ~ scan.id ~ "/request?prompt=" ~ p.id }}">{{ p.name }}</a>{{ " · " if not loop.last }}{% endfor %}</div>{% endif %}
 </section>
 {% endif %}
 

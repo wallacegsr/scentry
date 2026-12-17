@@ -68,6 +68,7 @@ class ScanContext:
     out_dir: Path
     tree: Path | None = None  # None when the scanner fetches the code itself
     shallow: str | None = None  # why only the latest commit was fetched, when it was
+    off: frozenset[str] = frozenset()  # scanners turned off in the portal
     # The secrets Gitleaks found, for as long as the scan runs: blanked wherever another
     # scanner's finding quotes one (leaks.scrub). Never stored.
     secrets: set[str] = field(default_factory=set)
@@ -127,6 +128,8 @@ def execute(scanner: Scanner, ctx: ScanContext) -> ScannerRun:
     """Run one scanner; a missing tool, crash or timeout becomes a state, not an exception."""
     if scanner.name in ctx.settings.disabled_scanners:
         return ScannerRun(scanner.name, "not_applicable", "disabled in settings")
+    if scanner.name in ctx.off:
+        return ScannerRun(scanner.name, "not_applicable", "turned off (System, Scanners)")
     try:
         if not scanner.applies(ctx):
             return ScannerRun(scanner.name, "not_applicable")

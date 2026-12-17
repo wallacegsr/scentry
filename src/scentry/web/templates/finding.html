@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import icon, ai_answers, ai_pill, confidence, sev, since, when, modal_head %}
+{% from "_macros.html" import icon, ai_answers, ai_pill, own_answers, confidence, sev, since, when, modal_head %}
 {% block title %}{{ f.title }} · {{ target.name }} · Scentry{% endblock %}
 {% block main %}
 <nav class="crumbs">{% for url, label in trail %}<a href="{{ url }}">{{ label }}</a><span class="sep">›</span>{% endfor %}
@@ -30,6 +30,9 @@
 {% elif f.status == "suppressed" and f.suppression_reason == "rule_turned_off" %}
 <p class="alert warn small"><span>This rule is turned off in every repository, by {{ f.suppressed_by }}: {{ f.suppression_note }}
   (<a href="{{ rule_href }}">its setting</a>)</span></p>
+{% elif f.status == "suppressed" and f.suppression_reason == "scanner_turned_off" %}
+<p class="alert warn small"><span>{{ f.suppression_note }} {{ f.suppressed_by }} turned it off
+  (<a href="/scanners">Scanners</a>); turned on again, this opens again.</span></p>
 {% elif f.status == "suppressed" %}
 <p class="alert warn small">{{ (f.suppression_reason or "")|replace("_", " ")|capitalize }} by {{ f.suppressed_by }}
   {%- if by_rule %}, for this rule in files matching <code>{{ by_rule.pattern }}</code>
@@ -132,6 +135,18 @@
     </div>
     {% endif %}
   </div>
+  <div class="card-foot small"><a href="/findings/{{ f.id }}/request">What a model is sent</a> ·
+    <a href="/prompts/new?{{ {"kind": "note", "scanner": f.scanner, "rule": f.rule_id}|urlencode }}">Add a note about this rule</a> ·
+    <a href="/prompts">AI prompts</a></div>
+</section>
+{% endif %}
+
+{% if own.rows or (own.prompts and ai.models) %}
+<section class="card" id="own">
+  <div class="card-head"><h2>{{ icon("spark", 16) }} Your prompts</h2></div>
+  <div class="card-body">{{ own_answers(own, ai, "/findings/" ~ f.id ~ "/prompt") }}</div>
+  {% if own.prompts %}<div class="card-foot small">What a model is sent:
+    {% for p in own.prompts %}<a href="{{ "/findings/" ~ f.id ~ "/request?prompt=" ~ p.id }}">{{ p.name }}</a>{{ " · " if not loop.last }}{% endfor %}</div>{% endif %}
 </section>
 {% endif %}
 

@@ -19,7 +19,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from scentry import db
-from scentry.models import Base, Target
+from scentry.models import AiNote, Base, Finding, Target
 
 POSTGRES = os.environ.get("SCENTRY_TEST_POSTGRES")
 BACKENDS = ["sqlite"] + (["postgres"] if POSTGRES else [])
@@ -165,3 +165,32 @@ def test_each_model_keeps_its_own_answer(engine):
         assert conn.execute(text("SELECT count(*) FROM ai_notes")).scalar() == 1
         with pytest.raises(IntegrityError), conn.begin_nested():  # one per finding again
             conn.execute(note())
+
+
+def test_going_back_from_prompts_and_scanners(engine):
+    """The explanations stay; the answers to the admin's own prompts go with them, and
+    what a turned-off scanner suppressed opens again."""
+    from alembic import command
+
+    db.migrate(engine)
+    with Session(engine) as session:
+        t = Target(name="app", profile="owned", source="/nowhere")
+        session.add(t)
+        session.flush()
+        for prompt in (0, 4):
+            session.add(AiNote(target_id=t.id, kind="finding", subject_id=7, prompt_id=prompt))
+        for n, why in enumerate(("scanner_turned_off", "accepted_risk")):
+            session.add(Finding(target_id=t.id, fingerprint=str(n), scanner="bandit", rule_id="r",
+                                title=why, severity="low", status="suppressed",
+                                suppression_reason=why))  # fmt: skip
+        session.commit()
+    cfg = db._config()
+    with engine.begin() as conn:
+        cfg.attributes["connection"] = conn
+        command.downgrade(cfg, "0024")
+        assert conn.execute(text("SELECT count(*) FROM ai_notes")).scalar() == 1
+        rows = conn.execute(text("SELECT title, status FROM findings")).all()
+        assert dict(tuple(r) for r in rows) == {"scanner_turned_off": "open",
+                                                "accepted_risk": "suppressed"}  # fmt: skip
+        command.upgrade(cfg, "head")
+    assert _drift(engine) == []

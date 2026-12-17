@@ -1,6 +1,8 @@
 # How scanning works
 
 - [The scanners](#the-scanners)
+- [Turning a scanner off](#turning-a-scanner-off)
+- [Newer versions of the scanners](#newer-versions-of-the-scanners)
 - [Rules that hold everywhere](#rules-that-hold-everywhere)
 - [How a repository is graded](#how-a-repository-is-graded)
 - [When a repository is scanned](#when-a-repository-is-scanned)
@@ -19,13 +21,56 @@
 | [Barkley](https://github.com/SeriesOfTubez/ha-barkley) | Home Assistant: token exfiltration, dependencies resolved as HA installs them, malware heuristics, undeclared hosts, release and publisher history | HA integrations; a repository that holds one |
 
 A repository that contains a Home Assistant integration gets both: the general
-scanners and the Home Assistant checks. `SCENTRY_DISABLED_SCANNERS` switches any of them
-off.
+scanners and the Home Assistant checks.
 
 Two of Bandit's rules are skipped, as they say nothing about security: B101 (`assert`,
 which every test uses) and B404 (importing `subprocess`: the calls that matter are
 reported on their own). Where Bandit points at a call that spans a few lines, the
 finding keeps all of it (up to six), not just its first line.
+
+## Turning a scanner off
+
+**System › Scanners** lists the scanners, with a switch for each. One turned off no
+longer runs on any repository, and its open findings there are suppressed as *scanner
+turned off*, since nothing would say when they're fixed. Turned on again, it runs at each
+repository's next scan and those findings open again, unless something else holds them (a
+rule turned off, say). Home Assistant apps are always scanned with Barkley, their only
+scanner.
+
+Think twice about Gitleaks: it also finds the secrets that are blanked in the other
+scanners' findings. With it off, a password Semgrep or Bandit flags is kept in the finding
+as it is, and goes to the AI's model with it.
+
+`SCENTRY_DISABLED_SCANNERS` in the settings turns one off everywhere, apps included. The
+page shows that, and can't undo it. To quiet one noisy rule rather than a whole scanner,
+[turn the rule off](portal.md#findings-and-suppressing-them).
+
+The scanners to choose from are the ones built into the image.
+[Adding another](development.md) is a change to Scentry.
+
+## Newer versions of the scanners
+
+What a scanner finds comes from its version, and for some from data fetched as it runs:
+
+| Scanner | Its rules or data |
+|---|---|
+| Semgrep | Rules from semgrep.dev, for each scan |
+| OSV-Scanner, Barkley | Advisories from osv.dev, for each scan |
+| Trivy | Its checks, downloaded again as they get old |
+| Gitleaks, zizmor, Bandit, and Barkley's own checks | Part of the version |
+
+So advisories and Semgrep's rules are always current, and the rest is as new as the
+scanner. The **Scanners** page shows the version of each in your runner and the newest
+released. The runner asks GitHub and PyPI for that once a day, when no scan is waiting
+(`SCENTRY_SCANNER_CHECK_HOURS`, 24; 0 for never), or when you press **Check now**. It
+sends nothing about you or what you scan.
+
+It only looks. The scanners are part of the image, which is read-only, signed and tested
+as a whole, so a newer one comes with a newer image: every night GitHub looks for
+releases that are at least a week old and opens a pull request with their versions and
+hashes, the tests run on it, and merging it builds the images. Then
+[pull them](install.md#upgrading). The week is for safety: a hijacked release is usually
+found and pulled by then.
 
 ## Rules that hold everywhere
 

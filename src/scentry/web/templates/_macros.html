@@ -169,6 +169,7 @@
 <div class="ai">
   <div class="ai-head"><span class="pill accent">{{ icon("spark", 14) }} {{ name }}</span>
     {% if r.real %}<span class="pill {{ {'likely': 'bad', 'unclear': 'warn', 'unlikely': 'good'}.get(r.real, '') }}">{{ {"likely": "looks real", "unlikely": "probably harmless here", "unclear": "can't tell"}[r.real] }}</span>{% endif %}</div>
+  {% if r.answer %}<p>{{ r.answer }}</p>{% endif %}
   {% if r.summary %}<p>{{ r.summary }}</p>{% endif %}
   {% if r.reason %}<p>{{ r.reason }}</p>{% endif %}
   {% if r.quote %}<p class="small quote"><span class="muted">Quoting the code:</span> <code>{{ r.quote }}</code>
@@ -240,6 +241,55 @@
 {% if a.models and not a.notes %}<p class="muted small">{{ a.who }} reads {{ about }}. Nothing is sent
   until you ask.</p>
 {% elif a.models|length > 1 and a.pick %}<p class="muted small">Asking a model again replaces its answer.</p>{% endif %}
+{%- endmacro %}
+
+{# The admin's own prompts on a finding's or scan's page (`o`: app.OwnAnswers): each
+   answer, the newest open (and the newest that has one), and asking one. `a`: the page's app.Answers, for its models. #}
+{% macro own_answers(o, a, action) -%}
+{% set answered = o.rows|selectattr("note.status", "equalto", "done")|list %}
+{% for x in o.rows %}
+<details class="own-answer"{% if loop.first or (answered and x is sameas answered[0]) %} open{% endif %}>
+  <summary>{{ x.prompt.name }} <span class="muted small">{{ x.who }}
+    {%- if x.note.prompt_version and x.note.prompt_version != x.prompt.version %} · asked with version {{ x.note.prompt_version }}, now {{ x.prompt.version }}{% endif %}
+    {%- if x.note.status in ("queued", "running") %} · answering…{% elif x.note.status == "error" %} · couldn't answer{% endif %}</span></summary>
+  {{ ai_note(x.note, x.who, x.note.slot in a.limited, x.note.slot in a.set_up, none, false, a.waits.get(x.note.slot), x.mismatches) }}
+</details>
+{% endfor %}
+{% if o.prompts and a.models %}
+<form method="post" action="{{ action }}" class="ask">
+  <label class="sr-only" for="own-prompt">Prompt</label>
+  <select name="prompt" id="own-prompt">
+    {% for p in o.prompts %}<option value="{{ p.id }}"{% if p.id == o.pick %} selected{% endif %}>{{ p.name }}</option>{% endfor %}
+  </select>
+  {% if a.models|length > 1 %}
+  <label class="sr-only" for="own-model">Model</label>
+  <select name="slot" id="own-model">
+    {% for m in a.models %}<option value="{{ m.id }}"{% if a.pick == m.id|string %} selected{% endif %}>{{ a.model_names[m.id] }}{% if m.id in a.limited %} (today's limit used up){% endif %}</option>{% endfor %}
+    <option value="all"{% if a.pick == "all" %} selected{% endif %}>All {{ a.models|length }} models</option>
+  </select>
+  {% endif %}
+  <button class="btn ghost">{{ icon("spark", 16) }} Ask</button>
+</form>
+<p class="muted small">The model reads the same as for its {{ "explanation" if "/findings/" in action else "review" }}, then your prompt.
+  Asking one again replaces its answer. Each counts toward the model's daily limit.</p>
+{% endif %}
+{%- endmacro %}
+
+{# A prompt's versions, newest first: each to read, and to put back in the editor. #}
+{% macro versions(p, current) -%}
+<section class="card" id="versions">
+  <div class="card-head"><h2>{{ icon("clock", 16) }} Versions</h2><span class="muted small">{{ p.versions|length }}</span></div>
+  <div class="card-body stack">
+    {% for v in p.versions %}
+    <details>
+      <summary>Version {{ v.version }} <span class="muted small">{{ v.changed_by }}, {{ when(v.changed_at) }}
+        {%- if v.version == current %} · in use{% endif %}</span></summary>
+      <pre class="prompt">{{ v.body or "(empty: nothing is sent)" }}</pre>
+      {% if v.version != current %}<p class="small"><a href="?version={{ v.version }}#edit">Put it in the editor</a>, to change or save again</p>{% endif %}
+    </details>
+    {% endfor %}
+  </div>
+</section>
 {%- endmacro %}
 
 {# A finding's answers in a list: explained, several models agreeing, or not.

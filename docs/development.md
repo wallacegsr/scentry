@@ -15,11 +15,26 @@ SCENTRY_ADMIN_PASSWORD=dev .venv/bin/scentry web      # sqlite, http://127.0.0.1
 writes SARIF is all it takes), add it to `PROFILE_SCANNERS`, and install the tool: a
 release binary in the `tools` stage of `docker/Dockerfile`, a Python tool as a new
 `docker/tools/<name>/pyproject.toml` (copy one) locked with
-`docker/tools/lock.sh <name>`.
+`docker/tools/lock.sh <name>`. Describe it in `SCANNERS` in
+[`src/scentry/scanner_state.py`](../src/scentry/scanner_state.py), for the Scanners page,
+and add a release binary to `BINARIES` in `docker/update_scanners.py`, so it's kept
+current.
 
-**Changing a scanner's version:** edit its pin in `docker/tools/<name>/pyproject.toml`,
+**Updating the scanners** is done by pull requests: Dependabot's for the Python ones, and
+the `scanner updates` workflow's for osv-scanner, Trivy, Gitleaks and Barkley. That one
+needs **Allow GitHub Actions to create and approve pull requests** in the repository's
+Settings › Actions › General; without it, it pushes the branch `scanner-updates` and fails
+with a link to open the pull request yourself. Close one without merging and those
+versions aren't proposed again. `python3 docker/update_scanners.py` (Python 3.11 or newer)
+does the same to your working copy.
+
+**Changing a Python scanner's version by hand:** edit its pin in `docker/tools/<name>/pyproject.toml`,
 then `docker/tools/lock.sh <name>` (it locks in a Linux container with Docker, as the
 image is built); CI fails if a lock is out of date.
+
+**Changing what the AI's models are told:** the texts are in
+[`src/scentry/prompts.py`](../src/scentry/prompts.py). A portal where one has been changed
+keeps its own, and says that Scentry's has changed since.
 
 **Changing dependencies:** edit `pyproject.toml`, then `uv lock`; CI fails if `uv.lock`
 is out of date. (`pip install -e ".[dev]"` works too, without the lock.)

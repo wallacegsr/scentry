@@ -12,7 +12,9 @@
 ## Finding your way around
 
 Tabs across the top: **Overview**, **Home Assistant**, **Repositories** and **System**
-(Home Assistant, notifications, AI explanations, the log and the exports). Home
+(Home Assistant, notifications, AI explanations and
+[what the models are told](ai.md#changing-what-the-models-are-told), the
+[scanners](scanning.md#turning-a-scanner-off), rules, the log and the exports). Home
 Assistant has three lists under it: **Installed** (what the Marketplace has installed),
 **Not installed** (checked before installing, or since removed) and **Marketplace**.
 Repositories has two: **Mine**, your own code, and **Others**, repositories you use,
@@ -104,7 +106,8 @@ else's app is to ask its developer. For your own code, it's the rule's longer
 description and documentation page, when the scanner gives them. The scanner's own
 message and code excerpt follow. With [AI explanations](ai.md) set up, a model's
 explanation can be asked for here too; when two answers agree it's harmless, each quoting
-its code, it is [suggested for suppressing](ai.md#suggestions).
+its code, it is [suggested for suppressing](ai.md#suggestions). Below it, your own
+[prompts](ai.md#changing-what-the-models-are-told) can be asked about the finding.
 
 ## Sharing a finding
 

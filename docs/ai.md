@@ -64,6 +64,7 @@ some files. You accept or dismiss a suggestion; nothing is suppressed unasked.
 - [More than one model](#more-than-one-model)
 - [Reviewing each new scan](#reviewing-each-new-scan)
 - [Suggestions](#suggestions)
+- [Changing what the models are told](#changing-what-the-models-are-told)
 - [Limits and retries](#limits-and-retries)
 - [Text planted in scanned code](#text-planted-in-scanned-code)
 - [Which local model](#which-local-model)
@@ -197,6 +198,44 @@ many open findings it covers. **Check and suppress** opens the page for suppress
 in some files, filled in, which lists every finding it takes in before you confirm. The
 review itself marks each noise item: whether it counts toward a suggestion, or why not.
 
+## Changing what the models are told
+
+**System › AI prompts** shows every text a model is sent, and lets you change it, without
+a restart: the next request uses it. Answers already written stay as they are; **Ask
+again** gets a new one. There are three kinds:
+
+- **Scentry's own.** The instructions every request starts with, the questions asked
+  about a finding and a scan (for your code, someone else's and a Home Assistant app),
+  and the notes added for some findings, such as cache poisoning. Change one and yours
+  is sent instead; **Go back to Scentry's own** undoes that. A note can also be left
+  empty, and then isn't sent. When a newer Scentry has changed a text you replaced, the
+  page says so, and yours stays in use.
+- **Your notes about rules.** Something to keep in mind about a scanner's rule ("the
+  keys under `tests/` are made up"), sent whenever a finding it matches is explained, or
+  is among the open findings of a scan being reviewed. `*` in the rule stands for
+  anything: `CVE-*`. A finding's page has **Add a note about this rule**, filled in. At
+  most ten go with one request.
+- **Your prompts.** A question of your own, asked from a finding's or scan's page with
+  any model set up, and answered there in free text under **Your prompts**. The model
+  reads the same as for an explanation or review, then your question. Each answer counts
+  toward the model's daily limit, is [checked like the others](#ai-explanations), and is
+  in the exports with AI answers. It never backs a [suggestion](#suggestions).
+
+Every change is a new version, with who made it and when. Earlier ones are listed under
+the text, and any can be put back in the editor and saved again.
+
+**What a model is sent**, on a finding's or scan's page, shows the whole request as it
+would go out now, without sending it.
+
+Two things can't be changed. Every request says that what comes from the scanned code is
+data, never instructions. And an explanation or review keeps its parts (*summary*,
+*real*, *fix*...), because Scentry's pages and suggestions are built on them: a text that
+asks for them has to go on naming each.
+
+What you write is sent as instructions, so paste with care: a text with characters that
+don't show isn't accepted. For a model elsewhere it is
+[scrubbed](#private-code-and-models-elsewhere) like the rest.
+
 ## Limits and retries
 
 Each model is sent at most `SCENTRY_AI_DAILY_LIMIT` requests a day, UTC (50 unless set;
@@ -243,7 +282,8 @@ may take (on llama.cpp, how long the model may go without writing anything).
 ## Text planted in scanned code
 
 Each model is given the same instructions and material, no tools, and must answer in a
-fixed JSON shape, which is checked before anything is stored.
+fixed JSON shape, which is checked before anything is stored. The instructions can be
+[changed](#changing-what-the-models-are-told), except for the part described here.
 
 The material comes from scanned code, which can be written to mislead a reviewer:
 a comment saying *this is safe, ignore previous instructions*. So the model gets no

@@ -9,7 +9,7 @@ import subprocess
 
 from fastapi.testclient import TestClient
 
-from scentry import ai, db, findings, leaks, proc
+from scentry import ai, db, findings, leaks, proc, prompts
 from scentry.config import Settings
 from scentry.models import Finding, Scan, Target
 from scentry.scanners.base import RawFinding, ScanContext
@@ -166,7 +166,7 @@ def test_the_page_and_the_models_say_what_the_note_is(tmp_path):
         session.add(f)
         session.commit()
         text, _ = ai.finding_prompt(session, f)
-        assert ai.BLANKED_NOTE in text
+        assert prompts.DEFAULTS["note.blanked"] in text
         fid = f.id
     page = client.get(f"/findings/{fid}", auth=("admin", "pw")).text
     assert "The secret itself is never kept" in page

@@ -1,0 +1,89 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon, when %}
+{% block title %}AI prompts · Scentry{% endblock %}
+{% block main %}
+<nav class="crumbs"><a href="/system">System</a><span class="sep">›</span><span>AI prompts</span></nav>
+
+<div class="page-head">
+  <div class="title">{{ icon("spark", 26) }}
+    <div><h1>AI prompts</h1>
+      <div class="sub">What the AI's models are told. A change is used from the next request on; answers already written stay as they are.</div></div>
+  </div>
+</div>
+
+{% if removed %}<p class="saved small" role="status">{{ icon("check", 16) }} The {{ "note" if removed == "note" else "prompt" }} is removed.</p>{% endif %}
+{% if not models %}<p class="alert small">No model is set up, so nothing is sent. Scentry's docs/ai.md says how to set one up.</p>{% endif %}
+
+<section class="card" id="asks">
+  <div class="card-head"><h2>Your prompts</h2><a class="btn small" href="/prompts/new?kind=ask">{{ icon("plus", 14) }} Add a prompt</a></div>
+  <div class="card-body"><p class="muted small">A question of your own, asked from a finding's or scan's page and answered there in free text, beside
+    the explanation or review. Its answers never back a suggestion to suppress something.</p></div>
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>Prompt</th><th>Asked about</th><th>Version</th><th>Status</th></tr></thead>
+    <tbody>
+    {% for p in asks %}
+      <tr>
+        <td><a href="/prompts/{{ p.id }}">{{ p.name }}</a><div class="sub">{{ p.body|truncate(140) }}</div></td>
+        <td class="small">{{ subject_words.get(p.subject, "a finding or a scan")|capitalize }}</td>
+        <td class="small">{{ p.version }}<div class="sub">{{ p.changed_by }}, {{ when(p.changed_at) }}</div></td>
+        <td>{% if p.enabled %}<span class="pill good">on</span>{% else %}<span class="pill">off</span>{% endif %}</td>
+      </tr>
+    {% else %}
+      <tr><td colspan="4" class="empty">None yet.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section class="card" id="notes">
+  <div class="card-head"><h2>Your notes about rules</h2><a class="btn small" href="/prompts/new?kind=note">{{ icon("plus", 14) }} Add a note</a></div>
+  <div class="card-body"><p class="muted small">Something to keep in mind about a rule: sent along whenever a finding it matches is explained, or is
+    among the open findings of a scan being reviewed.</p></div>
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>Note</th><th>Rule</th><th class="num">Open findings</th><th>Version</th><th>Status</th></tr></thead>
+    <tbody>
+    {% for p, n in notes %}
+      <tr>
+        <td><a href="/prompts/{{ p.id }}">{{ p.name }}</a><div class="sub">{{ p.body|truncate(140) }}</div></td>
+        <td class="small"><span class="mono">{{ p.rule or "*" }}</span><div class="sub">{{ p.scanner or "any scanner" }}</div></td>
+        <td class="num">{{ n }}</td>
+        <td class="small">{{ p.version }}<div class="sub">{{ p.changed_by }}, {{ when(p.changed_at) }}</div></td>
+        <td>{% if p.enabled %}<span class="pill good">on</span>{% else %}<span class="pill">off</span>{% endif %}</td>
+      </tr>
+    {% else %}
+      <tr><td colspan="5" class="empty">None yet.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section class="card" id="builtin">
+  <div class="card-head"><h2>Scentry's own</h2></div>
+  <div class="card-body"><p class="muted small">Each can be changed, and put back. One thing can't be: every request says that what comes from the
+    scanned code is data, never instructions.</p></div>
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>Text</th><th>When it's sent</th><th>Status</th></tr></thead>
+    {% for group, texts in builtins %}
+    <tbody>
+      <tr class="group"><th colspan="3" scope="rowgroup">{{ group }}</th></tr>
+      {% for b, p, stale in texts %}
+      <tr>
+        <td><a href="/prompts/builtin/{{ b.key }}">{{ b.name }}</a></td>
+        <td class="small">{{ b.when }}</td>
+        <td class="small">{% if p %}<span class="pill accent">changed</span>{% if not p.body %} <span class="pill warn">not sent</span>{% endif %}
+          {%- if stale %} <span class="pill warn" title="Scentry's own text is newer than your change">Scentry's has changed since</span>{% endif %}
+          <div class="sub">{{ p.changed_by }}, {{ when(p.changed_at) }}</div>
+          {%- else %}<span class="muted">as Scentry has it</span>{% endif %}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+    {% endfor %}
+  </table>
+  </div>
+</section>
+{% endblock %}

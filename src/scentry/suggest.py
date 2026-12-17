@@ -230,7 +230,8 @@ class _Target:
         """The findings an answer calls real, the ones before the latest included."""
         if self._real is None:
             notes = self.session.scalars(select(AiNote).where(
-                AiNote.kind == "finding", AiNote.target_id == self.target.id))  # fmt: skip
+                AiNote.kind == "finding", ai.STANDARD,
+                AiNote.target_id == self.target.id))  # fmt: skip
             self._real = {s.subject_id for s in said(notes) if s.result.get("real") == "likely"}
         return self._real
 
@@ -319,7 +320,7 @@ def _reviews(session: Session, target: Target) -> list[Said]:
     out: list[Said] = []
     scans: list[int] = []
     fixed = fixed_slots(session)
-    for n in session.scalars(select(AiNote).where(AiNote.kind == "scan",
+    for n in session.scalars(select(AiNote).where(AiNote.kind == "scan", ai.STANDARD,
                                                   AiNote.target_id == target.id)
                              .order_by(AiNote.subject_id.desc(), AiNote.slot)
                              .limit(REVIEW_NOTES)):  # fmt: skip

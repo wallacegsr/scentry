@@ -1,0 +1,138 @@
+# Every night: is a newer osv-scanner, Trivy, Gitleaks or Barkley out (for a week or more)?
+# If so, it opens a pull request that moves their pins (docker/update_scanners.py), or
+# brings the open one up to date. The other scanners are Python packages, which Dependabot
+# does. Nothing is merged or published here.
+#
+# Needs the repository setting "Allow GitHub Actions to create and approve pull requests"
+# (Settings > Actions > General). Without it, the branch is pushed and the run fails with
+# a link to open the pull request by hand.
+name: scanner updates
+
+on:
+  schedule:
+    - cron: "23 3 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: scanner-updates
+  cancel-in-progress: false
+
+jobs:
+  # Downloads and builds what others released, so it can only read this repository.
+  find:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.find.outputs.changed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          # 3.14 for Barkley's lock (docker/tools/barkley)
+          python-version: |
+            3.14
+            3.13
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.7"
+          enable-cache: false
+      - id: find
+        env:
+          GITHUB_TOKEN: ${{ github.token }}  # reads public releases; for the API's limit
+        run: |
+          mkdir "$RUNNER_TEMP/update"
+          python3.13 -I docker/update_scanners.py --summary "$RUNNER_TEMP/update/summary.md"
+          if git diff --quiet; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! git diff --quiet -- docker/tools/barkley; then
+            env -u GITHUB_TOKEN uv lock --project docker/tools/barkley --python python3.14
+          fi
+          git diff > "$RUNNER_TEMP/update/update.patch"
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+      # The stages that fetch, check and build the scanners, for this machine (amd64).
+      - if: steps.find.outputs.changed == 'true'
+        run: |
+          docker build --target gitleaks -f docker/Dockerfile .
+          docker build --target tools -f docker/Dockerfile .
+      - if: steps.find.outputs.changed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: update
+          path: ${{ runner.temp }}/update
+          retention-days: 7
+
+  # Writes to the repository, so it runs nothing that was downloaded: it applies the patch
+  # to the pins, and only to them.
+  propose:
+    needs: find
+    if: needs.find.outputs.changed == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write        # the branch
+      pull-requests: write   # the pull request
+      actions: write         # starting its tests
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BRANCH: scanner-updates
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: update
+          path: ${{ runner.temp }}/update
+      - name: Open or update the pull request
+        run: |
+          set -euo pipefail
+          patch="$RUNNER_TEMP/update/update.patch"
+          title=$(head -n 1 "$RUNNER_TEMP/update/summary.md")
+          tail -n +3 "$RUNNER_TEMP/update/summary.md" > "$RUNNER_TEMP/body.md"
+
+          git apply --index "$patch"
+          other=$(git diff --cached --name-only | grep -vxE \
+            'docker/Dockerfile|docker/tools/barkley/(pyproject\.toml|uv\.lock)' || true)
+          if [ -n "$other" ]; then
+            echo "::error::The update changes files it shouldn't: $other"
+            exit 1
+          fi
+
+          # Closed without merging: not wanted, and not proposed again until a newer one.
+          turned_down=$(gh pr list --head "$BRANCH" --state closed --limit 50 \
+            --json title,mergedAt --jq '.[] | select(.mergedAt == null) | .title')
+          if grep -qxF -- "$title" <<< "$turned_down"; then
+            echo "Already turned down: $title"
+            exit 0
+          fi
+
+          open=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // ""')
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -q -b "$BRANCH"
+          git commit -q -m "$title"
+          gh auth setup-git
+          if [ -n "$open" ] && git fetch -q origin "$BRANCH" \
+              && git diff --quiet FETCH_HEAD HEAD -- docker; then
+            echo "Pull request $open has it already."
+            exit 0
+          fi
+          git push -q --force origin "HEAD:refs/heads/$BRANCH"
+
+          if [ -n "$open" ]; then
+            gh pr edit "$open" --title "$title" --body-file "$RUNNER_TEMP/body.md"
+          elif ! gh pr create --base main --head "$BRANCH" --title "$title" \
+              --body-file "$RUNNER_TEMP/body.md"; then
+            link="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/main...$BRANCH?expand=1"
+            echo "::error::The branch is pushed, but the pull request couldn't be opened. Open it at $link, or allow it in Settings > Actions > General."
+            exit 1
+          fi
+          # A pull request opened with this token doesn't start its own checks.
+          gh workflow run images.yml --ref "$BRANCH"

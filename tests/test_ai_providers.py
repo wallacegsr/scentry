@@ -28,6 +28,7 @@ from scentry.ai_providers import (
 )
 from scentry.config import Settings
 from scentry.models import Finding, Scan, Target, utcnow
+from scentry.prompts import DEFAULTS
 
 ANSWER = {"summary": "User input reaches a shell.", "real": "likely",
           "reason": "It goes to os.system.", "fix": "Use a list.",
@@ -652,13 +653,13 @@ def test_ollama_for_real():
     assert p.check() is None
     text = ("<material>\nFinding: [high] Shell injection\nLocation: app.py:3\n"
             "Evidence (from the scanned code):\nos.system('ping ' + request.args['host'])\n"
-            "</material>\n\n" + ai.FINDING_ASK["mine"] + "\n" + ai.FINDING_FIELDS)
-    answer = p.ask(ai.SYSTEM, text, ai.FINDING_SCHEMA)
+            "</material>\n\n" + DEFAULTS["finding.mine"] + "\n" + DEFAULTS["finding.fields"])
+    answer = p.ask(DEFAULTS.system, text, ai.FINDING_SCHEMA)
     assert answer.result["real"] in ("likely", "unlikely", "unclear") and answer.output_tokens
     # More than fits, but not by Scentry's estimate (emoji are several tokens each):
     # Ollama itself must refuse it, not quietly cut it and answer.
     with pytest.raises(AiError, match="exceeds|longer than"):
-        p.ask(ai.SYSTEM, "🦀" * 20_000, ai.FINDING_SCHEMA)
+        p.ask(DEFAULTS.system, "🦀" * 20_000, ai.FINDING_SCHEMA)
     with pytest.raises(AiError, match="pull"):
         Ollama(url, "no-such-model:1b", 8192, Http(60)).ask("s", "t", ai.FINDING_SCHEMA)
 

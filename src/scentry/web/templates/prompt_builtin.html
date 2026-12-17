@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon, versions, when %}
+{% block title %}{{ b.name }} · AI prompts · Scentry{% endblock %}
+{% block main %}
+<nav class="crumbs"><a href="/system">System</a><span class="sep">›</span><a href="/prompts#builtin">AI prompts</a><span class="sep">›</span><span>{{ b.name }}</span></nav>
+
+<div class="page-head">
+  <div>
+    <div class="headline"><span class="pill">{{ b.group }}</span>
+      {%- if used %} <span class="pill accent">changed</span>{% if not used.body %} <span class="pill warn">not sent</span>{% endif %}{% endif %}</div>
+    <h1>{{ b.name }}</h1>
+    <div class="sub">{{ b.when }}</div>
+  </div>
+</div>
+
+{% if saved %}<p class="saved small" role="status">{{ icon("check", 16) }} Saved: {{ "your text is" if used else "Scentry's own text is" }} sent from the next request on.</p>{% endif %}
+{% if problem %}<p class="alert error">{{ problem }}</p>{% endif %}
+{% if stale %}<p class="alert warn small"><span>Scentry's own text has changed since you wrote yours. Yours is still the one sent: compare them below.</span></p>{% endif %}
+
+<form method="post" action="/prompts/builtin/{{ b.key }}" class="card" id="edit">
+  <div class="card-head"><h2>{{ "Your text" if used else "The text" }}</h2>
+    {%- if used %}<span class="muted small">version {{ used.version }}, {{ used.changed_by }}, {{ when(used.changed_at) }}</span>{% endif %}</div>
+  <div class="card-body stack">
+    {% if old %}<p class="small"><span class="pill warn">not saved</span> Version {{ old.version }} is in the editor. Save to send it.</p>{% endif %}
+    <label class="sr-only" for="body">The text</label>
+    <textarea name="body" id="body" class="prompt" rows="{{ [[body|length // 90 + body.count("\n") + 3, 8]|max, 30]|min }}" maxlength="{{ most }}"{% if not b.optional %} required{% endif %}>{{ body }}</textarea>
+    {% if b.needs %}<p class="muted small">It must keep {% for n in b.needs %}<code>{{ n }}</code>{{ ", " if not loop.last }}{% endfor %}:
+      {{ "the actions' names go there" if "{actions}" in b.needs else "the parts of the answer that Scentry's pages show" }}.</p>{% endif %}
+    {% if b.optional %}<p class="muted small">Leave it empty to send nothing here.</p>{% endif %}
+    {% if b.key.startswith("system.") %}<div class="small"><p class="muted">Between "Who it's helping" and "How to answer", always sent as it is:</p>
+      <pre class="prompt">{{ guard }}</pre></div>{% endif %}
+    <div class="form-actions">
+      <a class="btn ghost" href="/prompts#builtin">Cancel</a>
+      <button name="action" value="save">Save</button>
+    </div>
+  </div>
+</form>
+
+{% if used %}
+<section class="card" id="own">
+  <div class="card-head"><h2>Scentry's own text</h2></div>
+  <div class="card-body stack">
+    <pre class="prompt">{{ b.text }}</pre>
+    <form method="post" action="/prompts/builtin/{{ b.key }}" class="form-actions">
+      <button class="ghost" name="action" value="reset">Go back to Scentry's own</button></form>
+    <p class="muted small">Your versions are kept.</p>
+  </div>
+</section>
+{% endif %}
+{% if row and row.versions %}{{ versions(row, used.version if used else none) }}{% endif %}
+{% endblock %}

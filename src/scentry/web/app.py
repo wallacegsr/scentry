@@ -43,6 +43,7 @@ from scentry import (
     logs,
     notify,
     passwords,
+    prompts,
     readings,
     sarif,
     suggest,
@@ -61,12 +62,14 @@ from scentry.models import (
     HassSync,
     LogEntry,
     NotifyState,
+    Prompt,
     RuleSetting,
     RuleSuppression,
     Scan,
     Target,
     utcnow,
 )
+from scentry.web import admin as admin_pages
 from scentry.web import report as barkley_report
 from scentry.web.tables import ONCE, view
 
@@ -245,6 +248,50 @@ def ai_answers(request: Request, session: Session, kind: str, subject_id: int | 
                    ai.agreement(notes) if kind == "finding" else None,
                    waits={m.id: w for m in models if (w := ai.waiting(m, now))},
                    mismatches=mismatches, kept_local=len(models) < len(every))  # fmt: skip
+
+
+@dataclass
+class OwnAnswer:
+    """A model's answer to a prompt of the admin's own, or where its request stands."""
+
+    note: AiNote
+    prompt: Prompt
+    who: str
+    mismatches: list[str]  # what in it doesn't match the findings (factcheck.check)
+
+
+@dataclass
+class OwnAnswers:
+    """The admin's own prompts on a finding's or scan's page: the answers, newest first,
+    and the prompts that can be asked."""
+
+    rows: list[OwnAnswer]
+    prompts: list[Prompt]
+    pick: int  # the prompt the menu starts on: the last one asked about this
+
+    def busy(self, a: Answers) -> list[str]:
+        """Who is answering one now."""
+        return [r.who for r in self.rows if r.note.status in ai.PENDING
+                and r.note.slot in a.set_up]  # fmt: skip
+
+
+def own_answers(session: Session, kind: str, subject: Finding | Scan, a: Answers) -> OwnAnswers:
+    notes = ai.own_answers(session, kind, subject.id)
+    can_ask = prompts.asks(session, kind)
+    if not notes:
+        return OwnAnswers([], can_ask, can_ask[0].id if can_ask else 0)
+    facts = (factcheck.for_finding(subject) if kind == "finding"
+             else factcheck.for_scan(session, subject))  # fmt: skip
+    rows = []
+    for n in sorted(notes, key=lambda n: (n.requested_at, n.id), reverse=True):
+        if (p := session.get(Prompt, n.prompt_id)) is None:
+            continue
+        done = n.status == "done" and n.result
+        who = (ai_providers.names({0: (n.model, None)})[0] if done
+               else a.model_names.get(n.slot) or n.model or "The model")  # fmt: skip
+        rows.append(OwnAnswer(n, p, who, factcheck.check(n.result, facts) if done else []))
+    last = [r.prompt.id for r in rows if r.prompt in can_ask]
+    return OwnAnswers(rows, can_ask, last[0] if last else can_ask[0].id if can_ask else 0)
 
 
 def reviews_of(session: Session, scans) -> dict[int, tuple[str, str]]:
@@ -965,6 +1012,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     rules_off=session.scalar(select(func.count()).where(RuleSetting.off)),
                     rules_set=session.scalar(select(func.count()).where(
                         RuleSetting.severity.is_not(None))),
+                    prompts_set=admin_pages.prompt_counts(session),
+                    scanners=admin_pages.scanner_counts(session),
                     changed=request.query_params.get("password") == "changed")  # fmt: skip
 
     def _password_page(request: Request, session: Session, user: str, problem: str | None):
@@ -1329,7 +1378,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(404)
         now = utcnow()
         answers = ai_answers(request, session, "finding", finding.id, now)
-        asking = bool(answers.busy)
+        own = own_answers(session, "finding", finding, answers)
+        busy = [answers.names[n.slot] for n in answers.busy] + own.busy(answers)
+        asking = bool(busy)
         alike = len(_alike(session, finding)) if finding.status == "open" else 0
         seen_in = (session.get(Scan, finding.last_seen_scan_id)
                    if finding.last_seen_scan_id else None)  # fmt: skip
@@ -1341,14 +1392,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         answers.checks = {n.slot: suggest.quote_state(n.result, finding)
                           for n in answers.notes if n.status == "done"}  # fmt: skip
         return page(request, session, "finding.html", tab=category(finding.target),
-                    f=finding, target=finding.target, ai=answers, alike=alike, by_rule=by_rule,
+                    f=finding, target=finding.target, ai=answers, own=own, alike=alike,
+                    by_rule=by_rule,
                     rule_setting=rule_setting, suggestion=suggest.finding_suggestion(
                         session, finding), can_suggest=suggest.eligible(finding),
                     rule_href=rule_href(finding.scanner, finding.rule_id),
                     twin=session.get(Finding, finding.same_as) if finding.same_as else None,
                     seen_in=seen_in, **explained(finding, seen_in, now),
                     refresh=asking and refresh != "0", paused=asking and refresh == "0",
-                    refresh_what=answering([answers.names[n.slot] for n in answers.busy]),
+                    refresh_what=answering(busy),
                     refresh_seconds=REFRESH_SECONDS, now=now, user=user,
                     here=f"?ai={answers.shown.slot}" if answers.shown else "?")  # fmt: skip
 
@@ -1525,7 +1577,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if answers.shown:
             answers.checks = {answers.shown.slot: suggest.noise_checks(session, scan.target,
                                                                        answers.shown)}  # fmt: skip
-        asking = bool(answers.busy)
+        own = own_answers(session, "scan", scan, answers)
+        busy = [answers.names[n.slot] for n in answers.busy] + own.busy(answers)
+        asking = bool(busy)
         later =session.scalars(select(Scan).where(Scan.recheck_of == scan.id)
                                 .order_by(Scan.id)).all()  # fmt: skip
         order = ("error", "skipped", "timeout", "ok", "not_applicable")
@@ -1540,12 +1594,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     target=scan.target, progress=live, runs=runs,
                     base=session.get(Scan, scan.diff_from) if scan.diff_from else None,
                     rechecked=session.get(Scan, scan.recheck_of) if scan.recheck_of else None,
-                    later=later, groups=DIFF_GROUPS, ai=answers,
+                    later=later, groups=DIFF_GROUPS, ai=answers, own=own,
                     app=app_parts(scan if scan.status == "done" else None, scan.target.name),
                     refresh=bool(live or asking) and refresh != "0",
                     paused=bool(live or asking) and refresh == "0",
-                    refresh_what=None if live else answering(
-                        [answers.names[n.slot] for n in answers.busy]),
+                    refresh_what=None if live else answering(busy),
                     refresh_seconds=REFRESH_SECONDS, now=now, user=user,
                     here=f"?ai={answers.shown.slot}" if answers.shown else "?")  # fmt: skip
 
@@ -1560,9 +1613,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return RedirectResponse(f"/scans/{scan_id}", 303)
 
     def ask(request: Request, session: Session, kind: str, subject_id: int, target_id: int,
-            user: str, slot: str, back: str) -> Response:  # fmt: skip
+            user: str, slot: str, back: str, prompt: Prompt | None = None) -> Response:  # fmt: skip
         """Ask the model picked (a slot, "all" of them, or "" for the only one) and go back
-        to `back` (a path and an anchor), showing its answer. The pick is remembered."""
+        to `back` (a path and an anchor), showing its answer. The pick is remembered.
+        `prompt`: one of the admin's own, instead of the explanation or review."""
         target = session.get(Target, target_id)
         models = [m.id for m in (ai.models_for(session, target) if target else [])]
         if not models:
@@ -1577,9 +1631,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         else:
             raise HTTPException(409, "That model isn't set up.")
         for n in chosen:
-            ai.request(session, kind, subject_id, target_id, user, n)
+            ai.request(session, kind, subject_id, target_id, user, n, prompt.id if prompt else 0)
         path, _, anchor = back.partition("#")
-        if len(chosen) == 1 and len(models) > 1:
+        if len(chosen) == 1 and len(models) > 1 and prompt is None:
             path += f"?ai={chosen[0]}"
         response = RedirectResponse(f"{path}#{anchor}", 303)
         if slot:
@@ -1607,6 +1661,34 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(404)
         return ask(request, session, "finding", finding.id, finding.target_id, user, slot,
                    f"/findings/{finding.id}#explain")
+
+    def own_prompt(session: Session, prompt_id: int, kind: str) -> Prompt:
+        prompt = next((p for p in prompts.asks(session, kind) if p.id == prompt_id), None)
+        if prompt is None:
+            raise HTTPException(409, f"That prompt was removed, or isn't for a {kind}.")
+        return prompt
+
+    @app.post("/findings/{finding_id}/prompt")
+    def prompt_finding(request: Request, finding_id: int, prompt: int = Form(...),
+                       slot: str = Form(""), session: Session = session_dep,
+                       user: str = user_dep):  # fmt: skip
+        """Ask a model one of the admin's own prompts about this finding."""
+        finding = session.get(Finding, finding_id)
+        if finding is None:
+            raise HTTPException(404)
+        return ask(request, session, "finding", finding.id, finding.target_id, user, slot,
+                   f"/findings/{finding.id}#own", own_prompt(session, prompt, "finding"))
+
+    @app.post("/scans/{scan_id}/prompt")
+    def prompt_scan(request: Request, scan_id: int, prompt: int = Form(...),
+                    slot: str = Form(""), session: Session = session_dep,
+                    user: str = user_dep):  # fmt: skip
+        """Ask a model one of the admin's own prompts about this scan's result."""
+        scan = session.get(Scan, scan_id)
+        if scan is None or scan.status != "done":
+            raise HTTPException(404)
+        return ask(request, session, "scan", scan.id, scan.target_id, user, slot,
+                   f"/scans/{scan.id}#own", own_prompt(session, prompt, "scan"))
 
     @app.post("/findings/{finding_id}/suggestion/dismiss")
     def dismiss_finding_suggestion(finding_id: int, session: Session = session_dep,
@@ -1977,4 +2059,5 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         session.commit()
         return RedirectResponse(f"/targets/{target_id}?{RULES_TAB}", 303)
 
+    admin_pages.add_pages(app, page, settings, session_dep, user_dep)
     return app

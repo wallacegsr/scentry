@@ -68,7 +68,18 @@ Everything is pinned:
   3.13 for it, and each tool's `requires-python` says which one it gets.
 - The base images, by digest. The GitHub Actions that build them, by commit.
 
-Dependabot proposes updates to all of these weekly, once a release is a week old
-(uv's `exclude-newer` holds the locks to the same, except for the Anthropic SDK), and
-the tests run on each before anything is published. Each published image is signed and
-carries a build provenance attestation: [checking one](install.md#checking-an-images-signature).
+Updates come as pull requests, once a release is a week old (uv's `exclude-newer` holds
+the locks to the same, except for the Anthropic SDK), and the tests run on each before
+anything is published:
+
+- **Dependabot** looks for new versions of the Python scanners every weekday, and of
+  Scentry's own dependencies, the base images and the GitHub Actions every week.
+- **[`scanner-updates.yml`](../.github/workflows/scanner-updates.yml)** does the scanners
+  Dependabot can't, every night: osv-scanner, Trivy, Gitleaks and Barkley. It writes down
+  a binary's sha256 only when the file, the publisher's checksums and GitHub's record of
+  it agree, and builds the image's scanner stages before it opens the pull request. The
+  job that downloads and builds can only read the repository; the one that opens the
+  pull request runs nothing it downloaded, and can change only the pins.
+
+Each published image is signed and carries a build provenance attestation:
+[checking one](install.md#checking-an-images-signature).

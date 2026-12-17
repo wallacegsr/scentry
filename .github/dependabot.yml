@@ -1,7 +1,9 @@
 # Keeps the pins current: Python dependencies in uv.lock, the scanners' in
 # docker/tools/*/uv.lock, the GitHub Actions pinned by commit, and the base images pinned
-# by digest. Each week's updates come as one pull
-# request per group below; CI runs the tests on it before anything is published.
+# by digest. The updates come as one pull request per group below, the scanners' each
+# weekday and the rest weekly; CI runs the tests on it before anything is published.
+# The scanners that aren't Python packages are scanner-updates.yml's (osv-scanner, Trivy,
+# Gitleaks, and Barkley, which is pinned to a commit).
 # Each waits a week after its release (cooldown): a hijacked or broken release is
 # usually found and pulled by then. uv's exclude-newer does the same for the locks.
 version: 2
@@ -17,7 +19,7 @@ updates:
   # version can find more, or less: the pull request shows which one moved.
   - package-ecosystem: uv
     directories: ["/docker/tools/*"]
-    schedule: { interval: weekly }
+    schedule: { interval: daily }
     cooldown: { default-days: 7 }
     groups:
       scanners: { patterns: ["*"] }

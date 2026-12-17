@@ -96,8 +96,9 @@ RUN go get golang.org/x/crypto@v0.58.0 golang.org/x/text@v0.43.0 \
 # --- scanner tools, every version pinned -----------------------------------------------
 FROM python:3.13-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 AS tools
 ARG TARGETARCH
-# Release binaries: bumping a version means updating its sha256 pair below. (gitleaks is
-# built in its own stage, above.)
+# Release binaries: bumping a version means updating its sha256 pair below, which
+# docker/update_scanners.py does (each night, as a pull request). gitleaks is built in its
+# own stage, above.
 ARG OSV_SCANNER_VERSION=2.7.1
 ARG TRIVY_VERSION=0.76.2
 # The Python tools (Semgrep, Bandit, zizmor, Barkley) are pinned in

@@ -17,6 +17,7 @@ from scentry.models import (
     RuleSetting,
     RuleSuppression,
     Scan,
+    ScannerState,
     Target,
     utcnow,
 )
@@ -168,6 +169,18 @@ def suppress_rule_off(f: Finding, setting: RuleSetting) -> None:
     f.suppressed_by = setting.changed_by
 
 
+# --- a scanner turned off, for every repository ---------------------------------------
+
+SCANNER_OFF_REASON = "scanner_turned_off"
+
+
+def suppress_scanner_off(f: Finding, state: ScannerState) -> None:
+    f.status, f.suppressed_until, f.rule_suppression_id = "suppressed", None, None
+    f.suppression_reason = SCANNER_OFF_REASON
+    f.suppression_note = f"{f.scanner} is turned off for every repository."
+    f.suppressed_by = state.changed_by
+
+
 def reopen(f: Finding) -> None:
     """Open again, as a standing suppression that no longer holds leaves it."""
     f.status, f.suppressed_until, f.rule_suppression_id = "open", None, None
@@ -177,11 +190,14 @@ def reopen(f: Finding) -> None:
 class Standing:
     """The suppressions that take in findings as scans find them, besides the ones a
     person makes one finding at a time: a rule suppressed in some of a target's files,
-    a rule turned off everywhere, vendored code a target skips. Read once, for many."""
+    a rule or a scanner turned off everywhere, vendored code a target skips. Read once,
+    for many."""
 
     def __init__(self, session: Session, now: datetime.datetime):
         self.session, self.now = session, now
         self.settings = settings_by_rule(session)
+        self.off = {s.name: s for s in session.scalars(
+            select(ScannerState).where(ScannerState.off))}  # fmt: skip
         self._rules: dict[int, list[RuleSuppression]] = {}
 
     def rules(self, target_id: int) -> list[RuleSuppression]:
@@ -191,6 +207,10 @@ class Standing:
                 .order_by(RuleSuppression.id)) if r.active(self.now)]  # fmt: skip
         return self._rules[target_id]
 
+    def scanner_off(self, target: Target, f: Finding) -> ScannerState | None:
+        """The finding's scanner, if it's turned off for this target (a repository's are)."""
+        return self.off.get(f.scanner) if target.profile == "owned" else None
+
     def suppress(self, target: Target, f: Finding) -> bool:
         """Suppress the finding as the first that takes it in: the most particular first.
         Whether one did."""
@@ -198,6 +218,8 @@ class Standing:
             suppress_by_rule(f, rule)
         elif (s := set_by(target, self.settings.get((f.scanner, f.rule_id)))) and s.off:
             suppress_rule_off(f, s)
+        elif off := self.scanner_off(target, f):
+            suppress_scanner_off(f, off)
         elif skips_vendored(target, f):
             suppress_vendored(f)
         else:
@@ -222,6 +244,29 @@ def apply_rule_setting(session: Session, scanner: str, rule_id: str,
         if setting and setting.off and (f.status == "open" or mine):
             changed += f.status == "open"
             suppress_rule_off(f, setting)  # the note as it now reads
+        elif mine:
+            changed += 1
+            if not standing.suppress(f.target, f):
+                reopen(f)
+    return changed
+
+
+def apply_scanner_setting(session: Session, scanner: str,
+                          now: datetime.datetime | None = None) -> int:  # fmt: skip
+    """Bring every repository's findings of a scanner in line with whether it's on. Off:
+    its open findings are suppressed, as it no longer runs to say they're fixed. On: the
+    ones that suppressed open, unless another standing suppression takes them in. How many
+    changed."""
+    standing = Standing(session, now or utcnow())
+    changed = 0
+    for f in session.scalars(select(Finding).join(Target).where(
+            Finding.scanner == scanner, Target.profile == "owned",
+            Finding.status.in_(("open", "suppressed")))):  # fmt: skip
+        mine = f.status == "suppressed" and f.suppression_reason == SCANNER_OFF_REASON
+        if scanner in standing.off:
+            if f.status == "open":
+                suppress_scanner_off(f, standing.off[scanner])
+                changed += 1
         elif mine:
             changed += 1
             if not standing.suppress(f.target, f):
@@ -257,7 +302,8 @@ def reconcile(
     - new fingerprint -> open; seen again after being fixed -> reopened; either way
       suppressed instead, when a standing suppression takes it in (Standing)
     - its severity as its rule's setting says, for a repository
-    - a suppression past its expiry -> open again, for another look
+    - a suppression past its expiry -> open again, for another look (unless its scanner is
+      turned off, and so can't look)
     - open and not reported any more -> fixed, but only if the scanner that found it
       ran successfully this time (a broken scanner fixes nothing)
     """
@@ -266,12 +312,14 @@ def reconcile(
         f.fingerprint: f
         for f in session.scalars(select(Finding).where(Finding.target_id == target.id))
     }
+    standing = Standing(session, now)
     for f in existing.values():
         if f.status == "suppressed" and f.suppressed_until and f.suppressed_until <= now:
             f.status = "open"
             f.suppressed_until, f.rule_suppression_id = None, None
             f.opened_scan_id = scan.id  # back for another look
-    standing = Standing(session, now)
+            if off := standing.scanner_off(target, f):
+                suppress_scanner_off(f, off)
     opened: list[Finding] = []
 
     ran_ok = {r.name for r in runs if r.state == "ok"}

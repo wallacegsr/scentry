@@ -1,7 +1,8 @@
 """The runner: takes queued scans one at a time and queues the scheduled ones. With
 nothing queued, it looks for new commits on my repositories (commits.py), asks
-advisories again for versions scanned a day ago, and asks Barkley's plain words and its
-readings for reports stored without them (updates.py). When it starts with a Barkley
+advisories again for versions scanned a day ago, asks Barkley's plain words and its
+readings for reports stored without them (updates.py), and once a day whether a newer
+version of a scanner is out (scanner_state.py). When it starts with a Barkley
 whose checks differ from those a Home Assistant version was scanned with, that version
 is scanned again.
 
@@ -18,7 +19,7 @@ import time
 from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
-from scentry import commits, db, logs, pipeline, proc, retention, updates
+from scentry import commits, db, logs, pipeline, proc, retention, scanner_state, updates
 from scentry.config import Settings, get_settings
 from scentry.models import Scan, Target, utcnow
 from scentry.scanners import barkley
@@ -139,6 +140,11 @@ def main(settings: Settings | None = None) -> None:
         except Exception:
             log.exception("couldn't compare Barkley's checks with the stored scans'")
             session.rollback()
+        try:
+            scanner_state.probe(session, settings)
+        except Exception:
+            log.exception("couldn't note the scanners' versions")
+            session.rollback()
     log.info("runner ready")
     last_schedule = last_prune = 0.0
     while True:
@@ -167,10 +173,11 @@ def main(settings: Settings | None = None) -> None:
             try:
                 if (commits.check_due(session, settings) or updates.recheck_due(session, settings)
                         or updates.plain_due(session, settings)
-                        or updates.readings_due(session, settings)):
+                        or updates.readings_due(session, settings)
+                        or scanner_state.check_due(session, settings)):
                     continue
             except Exception:
-                log.exception("new-commit check, advisory re-check, plain words or readings "
-                              "failed")  # fmt: skip
+                log.exception("new-commit check, advisory re-check, plain words, readings or "
+                              "scanner version check failed")  # fmt: skip
                 session.rollback()
         time.sleep(settings.poll_seconds)

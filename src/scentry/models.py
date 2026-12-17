@@ -322,12 +322,13 @@ class CatalogItem(Base):
 
 class AiNote(Base):
     """A model's explanation of one finding, or review of one scan: asked for in the portal,
-    written by the ai service. One per model (slot) asked; asking again replaces it.
+    written by the ai service. One per model (slot) asked; asking again replaces it. And
+    one more for each of the admin's own prompts asked about it (prompt_id).
     `result` is model output about untrusted text: shown, never acted on."""
 
     __tablename__ = "ai_notes"
-    __table_args__ = (UniqueConstraint("kind", "subject_id", "slot",
-                                       name="uq_ai_notes_subject_slot"),)  # fmt: skip
+    __table_args__ = (UniqueConstraint("kind", "subject_id", "slot", "prompt_id",
+                                       name="uq_ai_notes_subject_slot_prompt"),)  # fmt: skip
 
     id: Mapped[int] = mapped_column(primary_key=True)
     target_id: Mapped[int] = mapped_column(ForeignKey("targets.id"), index=True)
@@ -335,6 +336,10 @@ class AiNote(Base):
     subject_id: Mapped[int] = mapped_column()  # the finding's or the scan's id
     # Which of the models set up answers it: 1 (SCENTRY_AI_*), 2 (SCENTRY_AI_2_*) or 3.
     slot: Mapped[int] = mapped_column(default=1, server_default="1")
+    # 0: the explanation or review itself. Else the admin's own prompt it answers (a
+    # Prompt's id), and which version of it was sent.
+    prompt_id: Mapped[int] = mapped_column(default=0, server_default="0")
+    prompt_version: Mapped[int | None] = mapped_column(default=None)
     status: Mapped[str] = mapped_column(String(10), default="queued", index=True)
     requested_by: Mapped[str | None] = mapped_column(String(200), default=None)
     requested_at: Mapped[datetime.datetime] = mapped_column(default=utcnow)
@@ -393,6 +398,74 @@ class AiState(Base):
     error_at: Mapped[datetime.datetime | None] = mapped_column(default=None)
     # It turned down the last request (overloaded, over a quota): not asked before then.
     wait_until: Mapped[datetime.datetime | None] = mapped_column(default=None)
+
+
+class Prompt(Base):
+    """What the AI's models are told, as the admin set it in the portal (prompts.py).
+
+    kind "builtin": one of Scentry's own texts (`key`), changed; while `enabled` is false
+    (or there's no row), Scentry's own is sent. "note": said to the model about findings
+    of a scanner's rule (`scanner`, `rule`). "ask": a prompt of the admin's own, run on a
+    finding or a scan (`subject`) when asked for."""
+
+    __tablename__ = "prompts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    kind: Mapped[str] = mapped_column(String(10))  # builtin | note | ask
+    key: Mapped[str | None] = mapped_column(String(40), unique=True, default=None)
+    name: Mapped[str] = mapped_column(String(100))
+    body: Mapped[str] = mapped_column(Text)
+    version: Mapped[int] = mapped_column(default=1)  # one more each time the body changes
+    enabled: Mapped[bool] = mapped_column(default=True)
+    scanner: Mapped[str | None] = mapped_column(String(50), default=None)  # None: any
+    rule: Mapped[str | None] = mapped_column(String(300), default=None)  # * matches anything
+    subject: Mapped[str | None] = mapped_column(String(10), default=None)  # finding|scan|both
+    # kind "builtin": a hash of Scentry's own text when this one was written, to say so
+    # when a newer Scentry has changed its own since.
+    base: Mapped[str | None] = mapped_column(String(64), default=None)
+    changed_by: Mapped[str] = mapped_column(String(200))
+    changed_at: Mapped[datetime.datetime] = mapped_column(default=utcnow)
+
+    versions: Mapped[list[PromptVersion]] = relationship(
+        cascade="all, delete-orphan", order_by="PromptVersion.version.desc()"
+    )
+
+
+class PromptVersion(Base):
+    """A prompt's text as it was saved, each version kept to read or go back to."""
+
+    __tablename__ = "prompt_versions"
+    __table_args__ = (UniqueConstraint("prompt_id", "version"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    prompt_id: Mapped[int] = mapped_column(ForeignKey("prompts.id"), index=True)
+    version: Mapped[int]
+    body: Mapped[str] = mapped_column(Text)
+    changed_by: Mapped[str] = mapped_column(String(200))
+    changed_at: Mapped[datetime.datetime] = mapped_column(default=utcnow)
+
+
+class ScannerState(Base):
+    """One scanner, for the portal's Scanners page: whether it's on, the version in the
+    runner's image and the newest released (both noted by the runner: scanner_state.py)."""
+
+    __tablename__ = "scanner_state"
+
+    name: Mapped[str] = mapped_column(String(50), primary_key=True)
+    # Turned off in the portal: not run on repositories, its findings suppressed.
+    off: Mapped[bool] = mapped_column(default=False, server_default=false())
+    changed_by: Mapped[str | None] = mapped_column(String(200), default=None)
+    changed_at: Mapped[datetime.datetime | None] = mapped_column(default=None)
+    # Off in the runner's settings (SCENTRY_DISABLED_SCANNERS), which the portal can't change.
+    env_off: Mapped[bool] = mapped_column(default=False, server_default=false())
+    installed: Mapped[str | None] = mapped_column(String(60), default=None)
+    problem: Mapped[str | None] = mapped_column(Text, default=None)  # why it can't be run
+    probed_at: Mapped[datetime.datetime | None] = mapped_column(default=None)
+    latest: Mapped[str | None] = mapped_column(String(60), default=None)
+    latest_at: Mapped[datetime.datetime | None] = mapped_column(default=None)  # released
+    latest_error: Mapped[str | None] = mapped_column(Text, default=None)
+    checked_at: Mapped[datetime.datetime | None] = mapped_column(default=None)
+    requested_at: Mapped[datetime.datetime | None] = mapped_column(default=None)  # Check now
 
 
 class NotifyState(Base):

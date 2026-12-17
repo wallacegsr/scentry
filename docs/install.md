@@ -131,7 +131,8 @@ Each of these, and each change in the portal, is noted on the Log page.
 
 ## Upgrading
 
-Pull the new images (in Portainer: *Pull and redeploy*). Each service brings the
+Pull the new images (in Portainer: *Pull and redeploy*). That's also how the scanners are
+updated: **System › Scanners** says when a newer one is out. Each service brings the
 database to the new schema when it starts; the first one to start does it while the
 others wait. Images are published only after the tests pass on Postgres, but a
 migration changes your data in place, so back the database up first if it matters:
@@ -153,7 +154,8 @@ with comments.
 | Private repositories | `SCENTRY_GIT_TOKENS={"github.com":"<read-only token>"}`: a fine-grained token with read access to those repositories' contents only |
 | Self-hosted Gitea / GitLab | The same, keyed by your host, plus `SCENTRY_EXTRA_ALLOWED_DOMAINS` |
 | Single sign-on | `SCENTRY_AUTH_MODE=proxy` with `SCENTRY_TRUSTED_PROXIES` |
-| Fewer scanners | `SCENTRY_DISABLED_SCANNERS=["bandit"]` |
+| Fewer scanners | [**System › Scanners**](scanning.md#turning-a-scanner-off) in the portal; `SCENTRY_DISABLED_SCANNERS=["bandit"]` for Home Assistant apps too |
+| How often to look for newer scanners | `SCENTRY_SCANNER_CHECK_HOURS` (24; 0: only when you ask) |
 | Smaller box | `SCENTRY_RUNNER_MEMORY`, `SCENTRY_WORK_SIZE` (room for one scan's code and the scanners' temporary files: keep 1g) |
 | A longer or shorter log | `SCENTRY_LOG_DAYS` (14) |
 | Clear out old scans | `SCENTRY_KEEP_DAYS` (0: keep everything): [What is kept](#what-is-kept) |

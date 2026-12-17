@@ -108,6 +108,22 @@
       {% endif %}
       {% for m in state.ai_off %}<p class="error-text small">{{ m.error }}</p>{% endfor %}
     </div>
+    <div class="card-foot small"><a href="/prompts">What the models are told</a>
+      {%- if prompts_set.builtin %} · {{ prompts_set.builtin }} changed{% endif %}
+      {%- if prompts_set.note %} · {{ prompts_set.note }} note{{ "s" if prompts_set.note != 1 }} of yours{% endif %}
+      {%- if prompts_set.ask %} · {{ prompts_set.ask }} prompt{{ "s" if prompts_set.ask != 1 }} of yours{% endif %}</div>
+  </section>
+
+  <section class="card">
+    <div class="card-head"><h2>{{ icon("shield", 16) }} Scanners</h2>
+      {%- if scanners.problems %}<span class="pill bad">{{ scanners.problems }} not working</span>
+      {%- elif scanners.newer %}<span class="pill accent">{{ scanners.newer }} newer version{{ "s" if scanners.newer != 1 }}</span>{% endif %}</div>
+    <div class="card-body">
+      <p class="small">{{ scanners.on }} on{% if scanners.off %}, {{ scanners.off }} off{% endif %}.</p>
+      <p class="muted small">What each looks for, its version and the newest one released, and turning one off for every
+        repository.</p>
+    </div>
+    <div class="card-foot small"><a href="/scanners">The scanners</a></div>
   </section>
 
   <section class="card">

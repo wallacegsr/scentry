@@ -54,6 +54,9 @@ class Settings(BaseSettings):
     # not honoured, so a repository can't hide code from the scanners. Suppress in the
     # portal instead, where it is recorded with a reason and an expiry.
     honor_repo_ignores: bool = False
+    # How often the runner asks GitHub and PyPI for the newest release of each scanner, to
+    # show on the Scanners page (it never installs one). 0: only when asked there.
+    scanner_check_hours: int = 24
     poll_seconds: int = 5
     # Barkley's scan store, which keeps the packages each scan resolved. The runner
     # image sets it (on the /cache volume); unset, there are no advisory re-checks.

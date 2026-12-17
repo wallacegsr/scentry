@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 from scentry import ai, ai_providers, db
 from scentry.config import Settings
 from scentry.models import AiNote, AiState, Finding, Scan, Target, utcnow
+from scentry.prompts import DEFAULTS
 
 FINDING_ANSWER = {"summary": "User input reaches a shell.", "real": "likely",
                   "reason": "It goes to os.system.", "fix": "Use a list.",
@@ -333,12 +334,12 @@ def test_whose_code_the_question_says_it_is(session):
     f = owned_finding(session)
     text, _ = ai.finding_prompt(session, f)
     assert ai.kind(f.target) == "mine"
-    assert "Target: app, the user's own code" in text and ai.FINDING_ASK["mine"] in text
+    assert "Target: app, the user's own code" in text and DEFAULTS["finding.mine"] in text
     f.target.mine = False
     text, _ = ai.finding_prompt(session, f)
     assert ai.kind(f.target) == "theirs"
     assert "Target: app, someone else's repository" in text
-    assert ai.FINDING_ASK["theirs"] in text and ai.FINDING_ASK["mine"] not in text
+    assert DEFAULTS["finding.theirs"] in text and DEFAULTS["finding.mine"] not in text
     f.target.profile = "ha"  # an add-on is never anyone's own code, whatever it says
     assert ai.kind(f.target) == "ha"
 
@@ -827,11 +828,11 @@ def test_the_model_is_told_a_pin_is_no_defence_against_cache_poisoning(session):
     """A cache-poisoning finding comes with what it depends on: who can write the cache
     a release job restores, not whether the cache action is pinned."""
     f = owned_finding(session)
-    assert ai.CACHE_NOTE not in ai.finding_prompt(session, f)[0]
+    assert DEFAULTS["note.cache"] not in ai.finding_prompt(session, f)[0]
     f.scanner, f.rule_id = "zizmor", "zizmor/cache-poisoning"
     f.evidence = "uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0"
     session.commit()
-    assert ai.CACHE_NOTE in ai.finding_prompt(session, f)[0]
+    assert DEFAULTS["note.cache"] in ai.finding_prompt(session, f)[0]
     f.status = "suppressed"
     assert ai.cache_note([f]) is None
 
@@ -840,10 +841,10 @@ def test_a_scan_review_is_reminded_whose_code_it_is(session):
     f = owned_finding(session)
     scan = session.get(Scan, f.last_seen_scan_id)
     text, _ = ai.scan_prompt(session, scan)
-    assert ai.SCAN_WHOSE["mine"] + "\n" + ai.SCAN_ASK in text
+    assert DEFAULTS["scan.mine"] + "\n" + DEFAULTS["scan.ask"] in text
     f.target.mine = False
     text, _ = ai.scan_prompt(session, scan)
-    assert ai.SCAN_WHOSE["theirs"] in text and "never \"your\" code or CI" in text
+    assert DEFAULTS["scan.theirs"] in text and "never \"your\" code or CI" in text
     assert "low confidence below the confident ones" in text
     assert "a suppression also hides any new place" in text
 
@@ -853,11 +854,11 @@ def test_a_secret_only_in_the_git_history_is_said_to_be(session):
     f.scanner, f.rule_id = "gitleaks", "generic-api-key"
     f.details = {"history_only": True}
     session.commit()
-    assert ai.HISTORY_NOTE in ai.finding_prompt(session, f)[0]
+    assert DEFAULTS["note.history"] in ai.finding_prompt(session, f)[0]
     text, _ = ai.scan_prompt(session, session.get(Scan, f.last_seen_scan_id))
     assert "1 secret of those found is only in the git history" in text
     f.details = None
-    assert ai.HISTORY_NOTE not in ai.finding_prompt(session, f)[0]
+    assert DEFAULTS["note.history"] not in ai.finding_prompt(session, f)[0]
 
 
 def test_a_request_waiting_for_a_model_it_may_no_longer_go_to_isnt_sent(session, settings):

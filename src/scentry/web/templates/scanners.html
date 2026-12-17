@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon, since, when %}
+{% block title %}Scanners · Scentry{% endblock %}
+{% block main %}
+<nav class="crumbs"><a href="/system">System</a><span class="sep">›</span><span>Scanners</span></nav>
+
+<div class="page-head">
+  <div class="title">{{ icon("shield", 26) }}
+    <div><h1>Scanners</h1>
+      <div class="sub">The scanners built into the runner's image: what each looks for, and whether a newer version is out.</div></div>
+  </div>
+  <div class="actions"><form method="post" action="/scanners/check"><button class="ghost"{% if asked %} disabled{% endif %}>{{ icon("scan", 16) }} Check now</button></form></div>
+</div>
+
+{% if saved %}<p class="saved small" role="status">{{ icon("check", 16) }} Saved: every repository's findings follow it now. Grades follow at their next scan.</p>{% endif %}
+{% if not seen %}<p class="alert warn small"><span>The runner hasn't noted its scanners' versions yet: it does when it starts.</span></p>{% endif %}
+
+<section class="card" id="scanners">
+  <div class="card-head"><h2>{{ rows|length }} scanners</h2>
+    <span class="muted small">{% if asked %}Check asked for: the runner does it when no scan is waiting.
+      {%- elif checked %}Newest versions checked {{ since(checked, now) }}{% if hours %}, every {{ hours }} hours{% endif %}.
+      {%- elif hours %}Newest versions not checked yet.
+      {%- else %}Newest versions are only checked when you ask.{% endif %}</span></div>
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>Scanner</th><th>In this image</th><th>Newest</th><th>Its rules</th><th class="num">Open findings</th><th>Status</th></tr></thead>
+    <tbody>
+    {% for s in rows %}{% set r, info = s.row, s.info %}
+      <tr>
+        <td><a href="{{ info.url }}" target="_blank" rel="noopener noreferrer"><strong>{{ info.title }}</strong></a><div class="sub">{{ info.looks_for }}</div>
+          {%- if info.also %}<div class="sub{{ " error-text" if r.off or r.env_off }}">{{ info.also }}</div>{% endif %}</td>
+        <td class="small">{% if r.installed %}{{ r.installed }}{% elif r.problem and not r.env_off %}<span class="pill bad">not working</span><div class="sub error-text">{{ r.problem }}</div>{% else %}<span class="muted">–</span>{% endif %}</td>
+        <td class="small">{% if r.latest %}{{ r.latest }}
+          {%- if s.newer %} <span class="pill accent">newer</span>
+          {%- elif r.installed %} <span class="pill good">up to date</span>{% endif %}
+          {%- if r.latest_at %}<div class="sub nowrap">released {{ since(r.latest_at, now) }}</div>{% endif %}
+          {%- if s.newer and s.waits %}<div class="sub nowrap">taken from {{ s.waits.strftime("%Y-%m-%d") }}</div>{% endif %}
+          {%- else %}<span class="muted">–</span>{% endif %}
+          {%- if r.latest_error %}<div class="sub error-text">{{ r.latest_error }}</div>{% endif %}</td>
+        <td class="small">{{ info.rules }}</td>
+        <td class="num">{{ s.open }}</td>
+        <td class="small">
+          {% if r.env_off %}<span class="pill">off in the settings</span><div class="sub">SCENTRY_DISABLED_SCANNERS</div>
+          {% else %}
+          <form method="post" action="/scanners/{{ r.name }}" class="switch">
+            {% if r.off %}<span class="pill warn">off</span> <button class="ghost small" name="on" value="on">Turn on</button>
+            {% else %}<span class="pill good">on</span> <button class="ghost small" name="on" value="off">Turn off</button>{% endif %}
+          </form>
+          {% if r.changed_by %}<div class="sub">{{ r.changed_by }}, {{ when(r.changed_at) }}</div>{% endif %}
+          {% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<div class="grid two">
+  <section class="card">
+    <div class="card-head"><h2>Turning one off</h2></div>
+    <div class="card-body">
+      <p class="small">It no longer runs on any repository, and its open findings are suppressed, as nothing would say when they're
+        fixed. Turned on again, they open again and it runs at the next scan.</p>
+      <p class="muted small">Home Assistant apps are always scanned with Barkley, their only scanner, whatever is set here. One noisy rule can be
+        <a href="/rules">turned off by itself</a>.</p>
+    </div>
+  </section>
+  <section class="card">
+    <div class="card-head"><h2>Getting a newer version</h2></div>
+    <div class="card-body">
+      <p class="small">The scanners are part of Scentry's image, each pinned and checked against its hash, so a newer one comes with
+        a newer image: pull it and start the containers again.</p>
+      <p class="muted small">Scentry takes a release once it's a week old, when a tampered one has usually been found out. This page only
+        looks: nothing is downloaded or installed here.</p>
+    </div>
+  </section>
+</div>
+{% endblock %}

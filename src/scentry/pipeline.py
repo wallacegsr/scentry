@@ -10,7 +10,7 @@ from sqlalchemy import or_, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from scentry import acquire, findings, leaks, proc, readings, updates
+from scentry import acquire, findings, leaks, proc, readings, scanner_state, updates
 from scentry.config import Settings
 from scentry.models import Finding, Scan, Target, utcnow
 from scentry.scanners import ScanContext, Scanner, ScannerRun, execute, scanners_for
@@ -34,6 +34,8 @@ def run_scan(
         runs: list[ScannerRun] = []
         with proc.temp_dir(temp):
             if target.profile == "owned":
+                # A Home Assistant app has only Barkley, which is always run on it.
+                ctx.off = frozenset(scanner_state.turned_off(session))
                 ctx.tree = work / "tree"
                 got = acquire.acquire(target.source, ctx.ref, ctx.tree, settings)
                 scan.commit_sha, scan.shallow = got.sha, got.shallow

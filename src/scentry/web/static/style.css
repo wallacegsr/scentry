@@ -656,3 +656,13 @@ form.ask select { min-width: 0; padding: 6px 10px; }
 ul.models { list-style: none; padding: 0; margin: 0 0 8px; display: grid; gap: 6px; }
 ul.models li { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; }
 ul.models .error-text { flex-basis: 100%; }
+
+/* --- What the AI's models are told, and the scanners ------------------------------- */
+textarea.prompt { display: block; width: 100%; resize: vertical; font-size: 0.85rem;
+  font-family: ui-monospace, "Cascadia Code", Consolas, Menlo, monospace; line-height: 1.5; font-weight: 400; }
+pre.prompt { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; max-height: 36rem; overflow: auto; }
+details > pre.prompt { margin: 8px 0; }
+tr.group th { background: var(--surface-2); text-align: left; font-size: 0.8rem; color: var(--muted); }
+.own-answer { margin-bottom: 12px; }
+.own-answer > .ai, .own-answer > p { margin-top: 8px; }
+form.switch { display: flex; align-items: center; gap: 8px; margin: 0; }
