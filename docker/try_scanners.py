@@ -82,7 +82,8 @@ def repo_files() -> dict[str, str]:
             "import subprocess\n\nfrom flask import Flask, request\n\napp = Flask(__name__)\n\n\n"
             "@app.route(\"/ping\")\ndef ping():\n"
             "    return subprocess.check_output(\"ping -c1 \" + request.args[\"host\"], "
-            "shell=True)\n"),
+            "shell=True)\n\n\n"
+            "def remember(host, seen=[]):\n    seen.append(host)\n    return seen\n"),
         ".github/workflows/ci.yml": (
             "on: pull_request_target\njobs:\n  ci:\n    runs-on: ubuntu-latest\n    steps:\n"
             "      - uses: actions/checkout@v4\n"
