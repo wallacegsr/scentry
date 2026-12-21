@@ -213,17 +213,36 @@ def _shape(value: Any, schema: dict) -> bool:
 _FENCED = re.compile(r"^\s*```(?:json)?\s*(.*?)\s*```\s*$", re.DOTALL)
 
 
+def _pieces(text: str) -> dict[str, Any] | None:
+    """One answer from objects written one after another, each with different fields:
+    DeepSeek, asked for a JSON object, has put each field of it in an object of its own,
+    one to a line. None when the text is anything else."""
+    decoder, merged, at = json.JSONDecoder(), {}, 0
+    while (at := len(text) - len(text[at:].lstrip())) < len(text):
+        part, at = decoder.raw_decode(text, at)
+        if not isinstance(part, dict) or merged.keys() & part.keys():
+            return None
+        merged |= part
+    return merged
+
+
 def parse(text: str, schema: dict) -> dict[str, Any]:
     """The answer, if it is the JSON asked for. (Models that don't constrain their output
-    sometimes wrap it in a Markdown code fence: that much is forgiven.)"""
+    sometimes wrap it in a Markdown code fence, or split its fields over several objects:
+    that much is forgiven.)"""
     answer = text
     if m := _FENCED.match(text or ""):
         text = m[1]
     try:
         result = json.loads(text)
     except ValueError as e:
-        raise AiError("The answer wasn't in the expected form.",
-                      detail=_wrote(answer, f"Not JSON: {e}")) from e  # fmt: skip
+        try:
+            result = _pieces(text) if getattr(e, "msg", "") == "Extra data" else None
+        except ValueError:
+            result = None
+        if result is None:
+            raise AiError("The answer wasn't in the expected form.",
+                          detail=_wrote(answer, f"Not JSON: {e}")) from e  # fmt: skip
     if not _shape(result, schema):
         raise AiError("The answer wasn't in the expected form.",
                       detail=_wrote(answer, "Not the fields and choices asked for"))  # fmt: skip

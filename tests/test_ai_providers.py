@@ -786,6 +786,31 @@ def test_a_daily_quota_used_up_is_waited_out(tmp_path, monkeypatch):
         assert len(http.calls) == 2
 
 
+def test_an_answer_split_over_several_objects_is_put_together():
+    """DeepSeek, asked for one JSON object, has written each field in an object of its own,
+    one to a line. That much is forgiven; anything else that isn't one object is not."""
+    from scentry import ai_providers
+
+    schema = {"type": "object", "required": ["overview", "priorities", "advice"],
+              "properties": {"overview": {"type": "string"}, "advice": {"type": "string"},
+                             "priorities": {"type": "array", "items": {"type": "string"}}}}
+    split = ('{"overview": "Calm."}\n{"priorities": ["vite"]}\n'
+             '{"advice": "Update vite."}\n')  # fmt: skip
+    whole = {"overview": "Calm.", "priorities": ["vite"], "advice": "Update vite."}
+    assert ai_providers.parse(split, schema) == whole
+    assert ai_providers.parse(f"```json\n{split}```", schema) == whole
+    for bad, said in (
+        ('{"overview": "A."}\n{"overview": "B."}', "Not JSON: Extra data"),  # a field twice
+        ('{"overview": "A."}\n["vite"]', "Not JSON: Extra data"),  # not an object
+        ('{"overview": "A."}\n{"priorities": [', "Not JSON: Extra data"),  # cut off
+        ('{"overview": "A."}\nThat is all.', "Not JSON: Extra data"),  # words after it
+        ('{"overview": "A."}\n{"advice": "B."}', "Not the fields"),  # a field missing
+    ):
+        with pytest.raises(AiError) as raised:
+            ai_providers.parse(bad, schema)
+        assert raised.value.detail.startswith(said), bad
+
+
 def test_a_brace_left_over_from_the_json_is_taken_off():
     from scentry import ai_providers
 
