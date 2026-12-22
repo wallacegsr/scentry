@@ -1,7 +1,35 @@
-# Scentry
+<div align="center">
 
-A self-hosted code security scanning portal, run as a Docker stack. It answers two
-different questions with one pipeline:
+<img src="src/scentry/web/static/icon.svg" width="112" height="112" alt="">
+
+<h1>Scentry</h1>
+
+<p>
+<strong>A self-hosted security scanning portal for your code and your Home Assistant.</strong><br>
+It grades your repositories, checks each integration before you install it,<br>
+and keeps track of what was found, fixed and suppressed.
+</p>
+
+<p>
+<a href="https://github.com/wallacegsr/scentry/tags"><img src="https://img.shields.io/github/v/tag/wallacegsr/scentry?sort=semver&label=version" alt="Latest version"></a>
+<a href="https://github.com/wallacegsr/scentry/actions/workflows/images.yml"><img src="https://github.com/wallacegsr/scentry/actions/workflows/images.yml/badge.svg?branch=main" alt="Images"></a>
+</p>
+
+<h3>
+<a href="docs/install.md">Install</a> ·
+<a href="docs/home-assistant.md">Home Assistant</a> ·
+<a href="docs/scanning.md">Scanning</a> ·
+<a href="docs/portal.md">The portal</a> ·
+<a href="#documentation">Docs</a>
+</h3>
+
+</div>
+
+![The overview: the Home Assistant sync, a card for each kind of target with its grades, and the targets that need a look](docs/images/overview.png)
+
+## What it does
+
+One pipeline, run as a Docker stack, answers two different questions:
 
 | | **Repository** | **HA integration** |
 |---|---|---|
@@ -17,8 +45,6 @@ Marketplace (HACS) installs, and each update before you install it.
 > **Status: early.** The pipeline, the portal and the stack work end to end, but it is
 > young and lightly used. A clean scan means the scanners found nothing, not that the
 > code is safe.
-
-![The overview](docs/images/overview.png)
 
 <table>
   <tr>
