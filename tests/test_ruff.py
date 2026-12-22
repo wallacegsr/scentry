@@ -54,8 +54,11 @@ def test_what_it_finds_is_a_bug_with_its_own_severity(scan):
     found = scan({"a.py": (
         "import asyncio\n\n\nasync def go(seen=[]):\n    asyncio.create_task(\n"
         "        go(),\n    )\n    unused = 1\n    return missing\n")})  # fmt: skip
+    # Ruff 0.17.7 renamed B006 mutable-argument-default to mutable-parameter-default.
+    assert found[0].title in ("Mutable argument default", "Mutable parameter default")
+    found[0].title = "Mutable default"
     assert [(f.rule_id, f.kind, f.severity, f.title) for f in found] == [
-        ("B006", "bug", "medium", "Mutable argument default"),
+        ("B006", "bug", "medium", "Mutable default"),
         ("RUF006", "bug", "medium", "Asyncio dangling task"),
         ("F841", "bug", "low", "Unused variable"),
         ("F821", "bug", "high", "Undefined name")]  # fmt: skip
