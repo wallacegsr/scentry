@@ -69,7 +69,14 @@ class Facts:
     counts: Counter | None = None  # rules by the severity counted (a scan's)
     total: float | None = None  # points taken off in all (a scan's)
     from_deps: float | None = None  # of those, from vulnerable dependencies
-    material: str = ""  # the findings' own text (messages, evidence), lower case
+    texts: list[str] = field(default_factory=list)  # the findings' own (messages, evidence)
+    _material: str | None = None  # those as one, lower case, once it's asked for
+
+    def quotes(self, text: str) -> bool:
+        """Whether the scanned code, or what a scanner said about it, has this in it."""
+        if self._material is None:
+            self._material = "\n".join(self.texts).lower()
+        return text.lower() in self._material
 
 
 def _add(facts: Facts, f: Finding) -> None:
@@ -78,7 +85,7 @@ def _add(facts: Facts, f: Finding) -> None:
         facts.ids.update(str(i).upper() for i in group)
     if m := _AT.search(f.message or ""):
         facts.versions.setdefault(m[1].lower(), set()).add(m[2])
-    facts.material += "\n".join((f.title or "", f.message or "", f.evidence or "")).lower() + "\n"
+    facts.texts.append("\n".join((f.title or "", f.message or "", f.evidence or "")))
 
 
 def for_finding(f: Finding) -> Facts:
@@ -135,13 +142,12 @@ def check(answer: Any, facts: Facts) -> list[str]:
             host = m[1].lower().rstrip(".")
             if host in KNOWN_HOSTS or (host == "github.com" and "/advisories" in m[2]):
                 continue
-            where = ("it comes from the scanned code" if m[0].lower() in facts.material
+            where = ("it comes from the scanned code" if facts.quotes(m[0])
                      else "Scentry didn't give it that address")  # fmt: skip
             say(f"It links to {host}: {where}. Check it before opening it.")
         for m in _COMMAND.finditer(text):
             command = m[0].strip()[:60]
-            where = (" It comes from the scanned code." if m[0].lower() in facts.material
-                     else "")  # fmt: skip
+            where = " It comes from the scanned code." if facts.quotes(m[0]) else ""
             say(f"It suggests running \"{command}\": check what it does before running it."
                 + where)
         for m in _ID.finditer(text):

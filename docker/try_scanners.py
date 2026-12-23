@@ -9,6 +9,7 @@ pull request that changes the scanners:
         python -I /try_scanners.py
 
 It asks osv.dev, semgrep.dev and the others what a scan asks them, so it needs the network.
+OSV-Scanner is tried both ways: asking osv.dev, and with its advisories downloaded.
 Barkley asks GitHub too, whose limit without a token is soon used up from a shared address:
 with one in SCENTRY_PUBLIC_GITHUB_TOKEN, add -e SCENTRY_PUBLIC_GITHUB_TOKEN. Names given as
 arguments try those scanners alone. Exits 1 when one can't be used.
@@ -28,7 +29,7 @@ from pathlib import Path
 
 from scentry import db, proc, readings, scanner_state
 from scentry.config import Settings
-from scentry.models import Scan, Target, utcnow
+from scentry.models import Finding, Scan, Target, utcnow
 from scentry.pipeline import run_scan
 from scentry.scanners import PROFILE_SCANNERS, barkley
 from scentry.web import report as pages
@@ -145,6 +146,26 @@ def try_repo(session, settings: Settings, tmp: Path, names: set[str]) -> list[st
     return problems
 
 
+def try_osv(session, settings: Settings, tmp: Path) -> list[str]:
+    """OSV-Scanner finds the same known vulnerabilities asking osv.dev, as for a public
+    repository, as with the advisories downloaded, as for a private one."""
+    found = {}
+    for how in ("never", "always"):
+        scan = scanned(session, settings.model_copy(update={"osv_offline": how}), "owned",
+                       tmp / "repo", {"osv-scanner"})  # fmt: skip
+        for run in scan.scanner_runs or []:
+            print(f"  offline {how}: {run['state']}, {run['findings']} findings. {run['detail']}")
+            if run["state"] != "ok":
+                return [f"osv-scanner, offline {how}: {run['state']}: {run['detail']}"]
+        # Of jinja2 alone: asked, it also works out what that needs.
+        found[how] = {f.rule_id for f in session.query(Finding).filter_by(
+            target_id=scan.target_id) if (f.vulns or {}).get("package") == "jinja2"}  # fmt: skip
+    if not found["always"] or found["always"] != found["never"]:
+        return [f"osv-scanner: offline it finds {sorted(found['always'])} in jinja2, asking "
+                f"osv.dev {sorted(found['never'])}"]  # fmt: skip
+    return []
+
+
 def try_app(session, settings: Settings, tmp: Path) -> list[str]:
     """What a Home Assistant app's pages need of Barkley: its report, readings and plain
     words, a comparison of two versions, and advisories asked again."""
@@ -201,6 +222,7 @@ def main() -> int:
     parser.add_argument("scanners", nargs="*", choices=[[], *every], help="only these")
     names = set(parser.parse_args().scanners or every)
     proc.keep_secrets_from_children()  # the token, as the runner does
+    proc.contain()  # each scanner in an empty home folder, as in the runner
     with tempfile.TemporaryDirectory(prefix="try-") as folder:
         tmp = Path(folder)
         (tmp / "work").mkdir()
@@ -215,6 +237,9 @@ def main() -> int:
             session.commit()
             print("A repository:")
             problems = try_repo(session, settings, tmp, names)
+            if "osv-scanner" in names and not problems:
+                print("OSV-Scanner, asking osv.dev and with its advisories downloaded:")
+                problems += try_osv(session, settings, tmp)
             if "barkley" in names:
                 print("A Home Assistant app, two versions of it:")
                 problems += try_app(session, settings, tmp)

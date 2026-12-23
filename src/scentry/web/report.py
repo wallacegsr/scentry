@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import quote
 
-from scentry import readings, sarif
+from scentry import masking, readings, sarif
 from scentry.models import SEVERITY_RANK
 from scentry.scanners import barkley
 
@@ -694,15 +694,18 @@ def report_finding(report: Any, finding: Any) -> dict | None:
     place and evidence, as the scan kept them."""
     if not isinstance(report, dict) or finding.scanner != "barkley":
         return None
+    there = []
     for x in report.get("findings") or []:
         if not isinstance(x, dict):
             continue
         raw = barkley.raw_finding(x)
-        place = (raw.rule_id, raw.file, raw.line)
-        if place == (finding.rule_id, finding.file, finding.line) and (
-                sarif.unmarked(raw.evidence or "") == sarif.unmarked(finding.evidence or "")):
+        if (raw.rule_id, raw.file, raw.line) != (finding.rule_id, finding.file, finding.line):
+            continue
+        if sarif.unmarked(raw.evidence or "") == sarif.unmarked(finding.evidence or ""):
             return x  # a finding kept before hidden characters were marked matches too
-    return None
+        there.append(x)
+    # A long excerpt is cut before a finding's secrets are blanked, and after a report's.
+    return there[0] if len(there) == 1 and masking.masked(finding) else None
 
 
 @dataclass

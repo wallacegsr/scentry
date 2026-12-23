@@ -7,6 +7,7 @@ import subprocess
 import sys
 import unicodedata
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import select
@@ -391,8 +392,37 @@ def test_bandit_keeps_the_whole_call_as_its_finding_did(tmp_path):
     # At most a few lines of a long one.
     [long] = sarif.parse(doc(40), "bandit", tree, whole_lines=True)
     assert len(long.evidence.splitlines()) == 3  # the file ends first
-    assert len(sarif._line_from(tree, "scripts/icons.py", 1, 1 + sarif.WHOLE_LINES)
+    assert len(sarif._Source(tree).line("scripts/icons.py", 1, 1 + sarif.WHOLE_LINES)
                .splitlines()) == 4  # fmt: skip
+
+
+def test_a_file_is_read_once_for_all_its_findings(tmp_path, monkeypatch):
+    """Not once or more for each: 2,000 findings in a 1 MB file took seconds."""
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    for n in range(12):
+        (tree / f"f{n}.py").write_text("".join(f"value_{i} = f{n}({i})\n" for i in range(300)))
+    (tmp_path / "outside.py").write_text("secret = 1\n")
+    (tree / "link.py").symlink_to(tmp_path / "outside.py")
+    opened = []
+    real = Path.open
+    monkeypatch.setattr(Path, "open", lambda self, *a, **k: (
+        opened.append(self.name), real(self, *a, **k))[1])  # fmt: skip
+
+    def result(file, line):
+        return {"ruleId": "r", "message": {"text": "m"}, "locations": [{"physicalLocation": {
+            "artifactLocation": {"uri": file},
+            "region": {"startLine": line, "endLine": line + 1}}}]}  # fmt: skip
+
+    doc = {"runs": [{"tool": {"driver": {"rules": [{"id": "r"}]}}, "results": [
+        *(result(f"f{n}.py", line) for n in range(12) for line in range(1, 300)),
+        result("link.py", 1), result("f0.py", 299), result("f0.py", 301)]}]}  # fmt: skip
+    found = sarif.parse(doc, "semgrep", tree, whole_lines=True, after=1)
+    assert found[1].evidence == "value_1 = f0(1)\nvalue_2 = f0(2)\nvalue_3 = f0(3)"
+    assert [f.evidence for f in found[-3:]] == [
+        None, "value_298 = f0(298)\nvalue_299 = f0(299)", None]  # fmt: skip
+    # Once each, and f0 again after the others (only the last few files are kept).
+    assert sorted(opened) == sorted([*(f"f{n}.py" for n in range(12)), "f0.py"])
 
 
 def test_semgrep_keeps_the_lines_after_its_match(tmp_path):
@@ -435,14 +465,33 @@ def test_bandit_skips_rules_that_say_nothing_about_security():
     from scentry.scanners.tools import Bandit, Gitleaks
 
     assert Bandit.whole_lines and not Gitleaks.whole_lines
-    from types import SimpleNamespace
-
     ctx = SimpleNamespace(settings=SimpleNamespace(honor_repo_ignores=False))
     cmd = Bandit().command(ctx, Path("out.sarif"))
     assert cmd[cmd.index("--skip") + 1] == "B101,B404"
 
 
 # --- queue ---------------------------------------------------------------------------
+
+
+def test_the_runner_starts_with_what_is_due_on_a_machine_just_started(session, settings,
+                                                                      monkeypatch):  # fmt: skip
+    """Its clock counts from when the machine started: scheduled scans don't wait for that
+    to be a minute ago, nor the clearing out for hours."""
+    class Stop(Exception):
+        pass
+
+    def stop(seconds):
+        raise Stop
+
+    did = []
+    monkeypatch.setattr(worker, "time", SimpleNamespace(monotonic=lambda: 5.0, sleep=stop))
+    monkeypatch.setattr(worker, "schedule_due", lambda s: did.append("scheduled"))
+    monkeypatch.setattr(worker.retention, "prune",
+                        lambda *a: did.append("cleared out") or (0, 0))  # fmt: skip
+    monkeypatch.setattr(worker.scanner_state, "check_due", lambda *a: False)
+    with pytest.raises(Stop):
+        worker._loop(settings.model_copy(update={"keep_days": 30}))
+    assert did == ["scheduled", "cleared out"]
 
 
 def test_queue_and_schedule(session):

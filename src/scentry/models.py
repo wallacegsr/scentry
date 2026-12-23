@@ -89,9 +89,12 @@ class Target(Base):
     # ("1", "2", "3"). None: SCENTRY_AI_AUTO_REVIEW, as the ai service says (AiState 1).
     ai_review: Mapped[str | None] = mapped_column(String(10), default=None)
     # Which models its findings may be sent to: "any", or "local" (a model on this network
-    # only: AiState.local). None: "local" for a private repository (private, as GitHub
-    # last said), "any" otherwise. Kept by the ai service too, not only the portal.
+    # only: AiState.local). None: "any" for a Home Assistant app and for a repository known
+    # to be public, else "local" (ai.sends_to). Kept by the ai service too, not only the
+    # portal.
     ai_models: Mapped[str | None] = mapped_column(String(10), default=None)
+    # Whether a repository is private, as the site it's on last said (acquire.Fetched).
+    # None: not known.
     private: Mapped[bool | None] = mapped_column(default=None)
 
     # A repository: its findings in someone else's code kept in it (node_modules/, vendor/,
@@ -121,6 +124,10 @@ class Target(Base):
 
 
 class Scan(Base):
+    """One scan of a target. What Barkley wrote about it (report, plain, diff: up to a
+    megabyte each) is read from the database when it's asked for, not with every scan a
+    list shows: a query that needs it for many scans says so (undefer)."""
+
     __tablename__ = "scans"
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -153,7 +160,7 @@ class Scan(Base):
     logic: Mapped[str | None] = mapped_column(String(100), default=None)
     error: Mapped[str | None] = mapped_column(Text, default=None)
     scanner_runs: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
-    report: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
+    report: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None, deferred=True)
     # Set by the notifier once it has looked at a finished scan: "sent", "quiet"
     # (nothing worth a message), or "stale" (finished too long ago to announce).
     notice: Mapped[str | None] = mapped_column(String(10), default=None, index=True)
@@ -174,11 +181,11 @@ class Scan(Base):
     advisories_error: Mapped[str | None] = mapped_column(Text, default=None)
     # What changed since diff_from (another scan of this target): Barkley's comparison.
     diff_from: Mapped[int | None] = mapped_column(default=None)
-    diff: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
+    diff: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None, deferred=True)
     # Barkley's plain words for `report` (scanners/barkley_plain.py): each rule explained,
     # what the app can do inside Home Assistant, its privacy notes. None: not asked yet;
     # {"error": ...}: Barkley couldn't say.
-    plain: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
+    plain: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None, deferred=True)
 
     target: Mapped[Target] = relationship(back_populates="scans")
 
@@ -496,6 +503,15 @@ class ScannerState(Base):
     latest_error: Mapped[str | None] = mapped_column(Text, default=None)
     checked_at: Mapped[datetime.datetime | None] = mapped_column(default=None)
     requested_at: Mapped[datetime.datetime | None] = mapped_column(default=None)  # Check now
+
+
+class RunnerState(Base):
+    """The runner's sign of life (one row), for the portal to say when nothing scans."""
+
+    __tablename__ = "runner_state"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    seen_at: Mapped[datetime.datetime | None] = mapped_column(default=None)  # heartbeat
 
 
 class NotifyState(Base):

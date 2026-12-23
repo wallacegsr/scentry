@@ -403,7 +403,8 @@ def test_llamacpp_names_its_model_once_it_answers(tmp_path):
     s = settings().model_copy(update={"database_url": f"sqlite:///{tmp_path / 'l.db'}"})
     db.configure(s.database_url)
     with db.SessionLocal() as session:
-        t = Target(name="app", profile="owned", source="https://git.example/me/app.git")
+        t = Target(name="app", profile="owned", source="https://git.example/me/app.git",
+                   private=False)  # fmt: skip
         session.add(t)
         session.flush()
         f = Finding(target_id=t.id, fingerprint="x", scanner="semgrep", rule_id="r",
@@ -601,7 +602,8 @@ def test_a_slow_model_is_not_taken_for_an_interrupted_one(tmp_path):
     s = s.model_copy(update={"database_url": f"sqlite:///{tmp_path / 'p.db'}"})
     db.configure(s.database_url)
     with db.SessionLocal() as session:
-        t = Target(name="app", profile="owned", source="https://git.example/me/app.git")
+        t = Target(name="app", profile="owned", source="https://git.example/me/app.git",
+                   private=False)  # fmt: skip
         session.add(t)
         session.flush()
         f = Finding(target_id=t.id, fingerprint="x", scanner="semgrep", rule_id="r",
@@ -623,7 +625,8 @@ def test_the_portal_names_the_model(tmp_path):
     s = settings().model_copy(update={"database_url": f"sqlite:///{tmp_path / 'w.db'}"})
     client = TestClient(create_app(s), follow_redirects=False)
     with db.SessionLocal() as session:
-        t = Target(name="app", profile="owned", source="https://git.example/me/app.git")
+        t = Target(name="app", profile="owned", source="https://git.example/me/app.git",
+                   private=False)  # fmt: skip
         session.add(t)
         session.flush()
         scan = Scan(target_id=t.id, status="done", score=80, verdict="B", complete=True)
@@ -764,7 +767,8 @@ def test_a_daily_quota_used_up_is_waited_out(tmp_path, monkeypatch):
     s = settings().model_copy(update={"database_url": f"sqlite:///{tmp_path / 'q.db'}"})
     db.configure(s.database_url)
     with db.SessionLocal() as session:
-        t = Target(name="app", profile="owned", source="https://git.example/me/app.git")
+        t = Target(name="app", profile="owned", source="https://git.example/me/app.git",
+                   private=False)  # fmt: skip
         session.add(t)
         session.flush()
         f = Finding(target_id=t.id, fingerprint="x", scanner="semgrep", rule_id="r",

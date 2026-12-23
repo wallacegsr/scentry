@@ -2,6 +2,9 @@
 #   docker compose -f compose.yaml -f compose.build.yaml up -d --build
 # (Not for Portainer: it can't build on an environment it reaches through its agent.)
 services:
+  db-setup:
+    image: scentry-web:local
+    build: { context: ., dockerfile: docker/Dockerfile, target: web }
   web:
     image: scentry-web:local
     build: { context: ., dockerfile: docker/Dockerfile, target: web }

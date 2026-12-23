@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime
 import logging
+import re
 import sys
 
 import pytest
@@ -11,7 +12,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from scentry import db, logs
-from scentry.config import Settings
+from scentry.config import SECRETS, Settings
 from scentry.models import LogEntry, utcnow
 from scentry.web.app import create_app
 
@@ -100,6 +101,18 @@ def test_secrets_of_each_service(settings):
     assert found == sorted(found, key=len, reverse=True)  # a whole URL before its parts
     text = logs.redact("sent to tgram://123456:bot-token-xyz/987654", found)
     assert text == "sent to [redacted]"
+
+
+def test_no_secret_setting_is_forgotten():
+    """Each AI model's key, not only the first one's: every one in config.SECRETS."""
+    plain = [s for s in SECRETS if s not in ("database_url", "notify_urls", "git_tokens")]
+    s = Settings(_env_file=None, database_url="sqlite://", **{n: f"secret-{n}" for n in plain},
+                 ai_2_base_url="http://me:in-the-address@ollama.lan:11434")  # fmt: skip
+    assert set(logs.secrets_of(s)) == {f"secret-{n}" for n in plain} | {"in-the-address"}
+    # And a new one that isn't in the list is noticed: by its name.
+    named = {f for f in Settings.model_fields
+             if re.search(r"password|token|key|secret|_urls|database", f)}  # fmt: skip
+    assert named == set(SECRETS)
 
 
 def test_prune(settings):

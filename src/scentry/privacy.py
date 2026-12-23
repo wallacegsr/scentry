@@ -5,7 +5,8 @@ the findings are about. A model on this machine or network gets it as it is.
 Scrubbed: e-mail addresses, private IP addresses (not loopback's 127.0.0.1 or 0.0.0.0,
 which a finding about listening on every address is about), host names under .local,
 .lan, .internal, .corp or .home.arpa, the user name in a home folder's path, the words
-of SCENTRY_AI_PRIVATE_WORDS, and for a private repository its name and its owner's.
+of SCENTRY_AI_PRIVATE_WORDS, and for a repository not known to be public its name and its
+owner's.
 Each is replaced by a placeholder saying what it was, so the model can still tell
 "an address was here". A model quoting the code quotes the placeholder, so such a
 quote isn't found in the code (suggest.quote_state) and can't back a suggestion."""
@@ -35,9 +36,9 @@ _GENERIC = {"repo", "app", "src", "code", "main", "test", "the", "scan"}
 
 def words(settings: Settings, target: Target | None) -> list[str]:
     """The words a request to a model elsewhere never carries: SCENTRY_AI_PRIVATE_WORDS,
-    and a private repository's name, its owner and its source's path."""
+    and a repository's name, its owner and its source's path, unless it's public."""
     out = [w.strip() for w in settings.ai_private_words.split(",") if len(w.strip()) >= 3]
-    if target is not None and target.private:
+    if target is not None and target.profile == "owned" and target.private is not False:
         out.append(target.name)
         if m := _GITHUB_PATH.match(target.source or ""):
             out += [m[1], m[2], f"{m[1]}/{m[2]}"]

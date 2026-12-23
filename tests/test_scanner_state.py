@@ -199,7 +199,7 @@ def test_the_page(settings):
         finding = f"/findings/{f.id}"
     page = client.get("/scanners", auth=AUTH).text
     assert "1.1.0" in page and "newer" in page and "taken from" in page
-    assert "isn&#39;t blanked" in page  # what turning Gitleaks off also does
+    assert "is blanked only" in page  # what turning Gitleaks off also does
     assert "off in the settings" in page and 'action="/scanners/bandit"' not in page
     system = client.get("/system", auth=AUTH).text
     assert "1 newer version" in system and "6 on, 1 off" in system

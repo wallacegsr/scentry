@@ -7,10 +7,12 @@ scratch database (CI sets it): `postgresql+psycopg://user:pw@host/db`.
 
 from __future__ import annotations
 
+import datetime
 import os
 import threading
 
 import pytest
+import sqlalchemy as sa
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
@@ -18,8 +20,8 @@ from sqlalchemy import inspect, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from scentry import db
-from scentry.models import AiNote, Base, Finding, Target
+from scentry import db, masking
+from scentry.models import AiNote, Base, Finding, Scan, Target, utcnow
 
 POSTGRES = os.environ.get("SCENTRY_TEST_POSTGRES")
 BACKENDS = ["sqlite"] + (["postgres"] if POSTGRES else [])
@@ -126,6 +128,50 @@ def test_a_score_threshold_becomes_an_exposure_level(engine):
         command.downgrade(cfg, "0013")
         back = dict(conn.execute(text("SELECT name, notify_score_below FROM targets")).all())
     assert back == {"sooner": 90, "worst only": 40, "default": None, "unset": None}
+
+
+def test_passwords_stored_before_are_blanked(engine):
+    """Written before scans blanked them: a fixed finding isn't scanned again, so its
+    excerpt would keep one for good. An integration's published code is left as it is."""
+    from alembic import command
+
+    cfg = db._config()
+    code = "> 3 | DB_PASSWORD = \"hunter2hunter2\""
+    report = {"summary": "It uses \"hunter2hunter2\".", "score": 7}
+    with engine.begin() as conn:
+        cfg.attributes["connection"] = conn
+        command.upgrade(cfg, "0026")
+        table = {name: sa.Table(name, sa.MetaData(), autoload_with=conn)
+                 for name in ("targets", "scans", "findings", "ai_notes")}  # fmt: skip
+
+        def put(into, **values):
+            """A row, with something in every column that needs it."""
+            for c in table[into].c:
+                if c.name not in values and not (c.nullable or c.primary_key or c.server_default):
+                    kind = {datetime.datetime: utcnow, object: list}  # object: JSON
+                    values[c.name] = kind.get(c.type.python_type, c.type.python_type)()
+            conn.execute(table[into].insert().values(values))
+
+        for n, profile in ((1, "owned"), (2, "ha")):
+            put("targets", id=n, name="t", profile=profile, source="a/b")
+            put("scans", id=n, target_id=n, status="done", report=report)
+            put("findings", id=n, target_id=n, fingerprint="same", scanner="bandit",
+                rule_id="B105", title="Hardcoded password", severity="low", status="fixed",
+                evidence=code, message="Possible hardcoded password: 'hunter2hunter2'")
+            put("ai_notes", id=n, target_id=n, kind="finding", subject_id=n, status="done",
+                result={"answer": "\"hunter2hunter2\" is weak"})  # fmt: skip
+    db.migrate(engine)
+    with Session(engine) as s:
+        for n, blanked in ((1, True), (2, False)):
+            f, scan = s.get(Finding, n), s.get(Scan, n)
+            kept = [f.evidence, f.message, scan.report["summary"],
+                    s.get(AiNote, n).result["answer"]]  # fmt: skip
+            assert ["hunter2" not in k for k in kept] == [blanked] * 4, kept
+            assert all("[secret" in k for k in kept) is blanked
+            assert "DB_PASSWORD" in f.evidence and f.fingerprint == "same"
+            assert scan.report["score"] == 7 and scan.plain is None
+    with engine.begin() as conn:
+        assert masking.clean_stored(conn) == 0  # nothing left to blank
 
 
 def test_each_model_keeps_its_own_answer(engine):

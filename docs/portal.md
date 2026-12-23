@@ -131,8 +131,11 @@ scanner's excerpt is left out, and so is the AI's advice about installing an add
 **Log**, from the System tab, is what every service did and what went wrong, in one
 place and newest first: a scanner that didn't finish, a scan that failed, a notification
 that wasn't delivered, a lost connection to Home Assistant, a model that couldn't be
-reached. Search it, show one service, or only warnings and errors; a scan it mentions is
+reached. Whatever someone changes or asks for in the portal is there too, with who did it:
+a finding suppressed and why, a repository removed, a scan or an AI answer asked for, a
+wrong password. Search it, show one service, or only warnings and errors; a scan it mentions is
 a link. It holds Scentry's own messages and other software's warnings and errors, not
 each page view; secrets a service holds (tokens, passwords, notification URLs) are
-blanked before a message is kept. It's kept `SCENTRY_LOG_DAYS` days (14). Each
+blanked before a message is kept. A service can add only its own lines, and can't change
+or remove any; the portal clears out old ones. It's kept `SCENTRY_LOG_DAYS` days (14). Each
 container's output (`docker compose logs`) still has every line.

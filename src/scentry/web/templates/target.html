@@ -29,7 +29,7 @@
 {#- One part of the page at a time (?tab=), so nothing is buried under another's rows.
     The bar stays in view while a long list scrolls (on a wide screen). -#}
 {% set names = {"overview": "Overview", "findings": "Findings", "scans": "Scans", "app": "The app", "settings": "Settings"} %}
-{% set badges = {"findings": counts.get("open", 0), "scans": target.scans|length} %}
+{% set badges = {"findings": counts.get("open", 0), "scans": scan_count} %}
 <div class="pane-bar">
   <nav class="subtabs" aria-label="{{ target.name }}">
     {%- for p in panes %}
@@ -53,7 +53,7 @@
   {% for s in ("open", "suppressed", "fixed") %}
   <a class="tile" href="?tab=findings{% if s != 'open' %}&amp;status={{ s }}{% endif %}"><div class="k">{{ s|capitalize }}</div><div class="v">{{ counts.get(s, 0) }}</div></a>
   {% endfor %}
-  <div class="tile"><div class="k">Last scan</div><div class="v small">{% set last = target.scans[0] if target.scans else none %}
+  <div class="tile"><div class="k">Last scan</div><div class="v small">{% set last = recent[0] if recent else none %}
     {%- if last %}{{ result(last, progress.get(last.id)) }}<div class="muted small"><a href="/scans/{{ last.id }}">scan {{ last.id }}</a>
       {%- if last.finished_at %} · {{ since(last.finished_at, now) }}{% endif %}</div>{% else %}<span class="muted">never</span>{% endif %}</div></div>
   {% if target.origin == "hacs" and target.update_offered %}
@@ -74,7 +74,7 @@
 </section>
 {% endif %}
 
-{% if reviewed and (review.models or review.notes) %}
+{% if reviewed and (review.models or review.notes or review.kept_local) %}
 <section class="card" id="review">
   <div class="card-head"><h2>{{ icon("spark", 16) }} Review</h2>
     <span class="muted small">of <a href="/scans/{{ reviewed.id }}">scan {{ reviewed.id }}</a>{% if reviewed.ref %}, {{ reviewed.ref }}{% endif %}{% if reviewed.finished_at %}, {{ since(reviewed.finished_at, now) }}{% endif %}</span></div>
@@ -166,14 +166,14 @@
 </section>
 {% endif %}
 
-{% if target.scans %}
+{% if recent %}
 <section class="card" id="recent">
-  <div class="card-head"><h2>Recent scans</h2><a class="small" href="?tab=scans">All {{ target.scans|length }} scans</a></div>
+  <div class="card-head"><h2>Recent scans</h2><a class="small" href="?tab=scans">All {{ scan_count }} scans</a></div>
   <div class="table-wrap">
   <table>
     <thead><tr><th>#</th><th>Result</th><th>Version</th><th class="opt">Finished</th></tr></thead>
     <tbody>
-    {% for s in target.scans[:3] %}
+    {% for s in recent[:3] %}
       <tr class="link">
         <td><a class="row-link" href="/scans/{{ s.id }}">{{ s.id }}</a></td>
         <td>{{ result(s, progress.get(s.id)) }}</td>
@@ -387,7 +387,7 @@
     </tbody>
   </table>
   </div>
-  {% if target.scans|length > scans.total %}<div class="card-foot small muted">The latest {{ scans.total }} of {{ target.scans|length }} scans.</div>{% endif %}
+  {% if scan_count > scans.total %}<div class="card-foot small muted">The latest {{ scans.total }} of {{ scan_count }} scans.</div>{% endif %}
 </section>
 
 {% elif pane == "app" %}
@@ -454,9 +454,9 @@
   </section>
   {% endif %}
 
-  {% if review.models %}
+  {% if review.every %}
   {% set auto_names = {"off": "Nothing: only when someone asks", "all": "Every model"} %}
-  {% for m in review.models %}{% set _ = auto_names.update({m.id|string: review.model_names[m.id]}) %}{% endfor %}
+  {% for n, label in review.every.items() %}{% set _ = auto_names.update({n|string: label}) %}{% endfor %}
   {% set auto_default = {"off": "nothing", "all": "every model"}.get(ai_auto_default) or auto_names.get(ai_auto_default) or "nothing" %}
   <section class="setting" id="ai-review">
     <div class="setting-about"><h2>AI review</h2>
@@ -468,18 +468,19 @@
       <label class="field">Review each new scan with
         <select name="models">
           <option value="">default ({{ auto_default }})</option>
-          {% for k, label in auto_names.items() if k != "all" or review.models|length > 1 %}<option value="{{ k }}" {% if target.ai_review == k %}selected{% endif %}>{{ label }}</option>{% endfor %}
+          {% for k, label in auto_names.items() if k != "all" or review.every|length > 1 %}<option value="{{ k }}" {% if target.ai_review == k %}selected{% endif %}>{{ label }}</option>{% endfor %}
         </select>
         <span class="hint">The default is SCENTRY_AI_AUTO_REVIEW.</span></label>
       {% if target.profile == "owned" %}
       <label class="field">Send its findings to
         <select name="send">
-          <option value="">default ({{ "models on this network only: GitHub says it's private" if target.private else "any model set up" }})</option>
+          <option value="">default ({{ "any model set up: it's public" if target.private is false else "models on this network only: it's private" if target.private else "models on this network only: it isn't known to be public" }})</option>
           <option value="any" {% if target.ai_models == "any" %}selected{% endif %}>any model set up</option>
           <option value="local" {% if target.ai_models == "local" %}selected{% endif %}>models on this network only</option>
         </select>
         <span class="hint">A model elsewhere (a hosted API) gets the findings' code excerpts, scrubbed of
-          e-mail addresses, private addresses and names; see docs/ai.md.</span></label>
+          e-mail addresses, private addresses and names; see docs/ai.md.
+          {%- if review.kept_local %} Now left out: {% for n, label in review.every.items() if n not in review.set_up %}{{ label }}{{ ", " if not loop.last }}{% endfor %}.{% endif %}</span></label>
       {% endif %}
       <div class="form-actions"><button>Save AI review</button></div>
     </form>

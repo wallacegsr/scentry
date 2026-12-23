@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
-from sqlalchemy import Engine, create_engine, inspect, text
+from sqlalchemy import Connection, Engine, create_engine, inspect, text
 from sqlalchemy.orm import Session, sessionmaker
 
 SessionLocal: sessionmaker[Session] = sessionmaker(expire_on_commit=False)
@@ -26,15 +26,28 @@ def _config() -> Config:
     return cfg
 
 
-def make_engine(database_url: str) -> Engine:
+def head() -> str:
+    """The newest schema's revision."""
+    return ScriptDirectory.from_config(_config()).get_current_head()
+
+
+def revisions() -> set[str]:
+    return {r.revision for r in ScriptDirectory.from_config(_config()).walk_revisions()}
+
+
+def make_engine(database_url: str, connections: int | None = None) -> Engine:
+    """`connections`: at most this many (Postgres), not as many as it takes."""
     kwargs = {}
     if database_url.startswith("sqlite"):
         kwargs["connect_args"] = {"check_same_thread": False}
+    elif connections:
+        kwargs = {"pool_size": connections, "max_overflow": 0}
     return create_engine(database_url, pool_pre_ping=True, **kwargs)
 
 
-def migrate(engine: Engine) -> None:
-    """Bring the database to the newest schema. Safe to run from every service at once."""
+def migrate(engine: Engine, then: Callable[[Connection], None] | None = None) -> None:
+    """Bring the database to the newest schema, and do `then` with it, all or nothing. Safe
+    to run from every service at once."""
     cfg = _config()
     with engine.begin() as conn:
         if conn.dialect.name == "postgresql":
@@ -44,13 +57,27 @@ def migrate(engine: Engine) -> None:
         if "alembic_version" not in tables and "targets" in tables:
             command.stamp(cfg, BASELINE)  # made by create_all before migrations existed
         command.upgrade(cfg, "head")
+        if then is not None:
+            then(conn)
 
 
-def configure(database_url: str) -> None:
-    """Bind the session factory, migrating the database first."""
-    engine = make_engine(database_url)
-    migrate(engine)
+def configure(database_url: str, connections: int | None = None) -> Engine:
+    """Bind the session factory. First the database is migrated; or, with an account that
+    can't (accounts.py), waited for. `connections`: how many to have, from now on (they stay
+    open), and no more."""
+    from scentry import accounts
+
+    engine = make_engine(database_url, connections)
+    if accounts.of_the_owner(engine):
+        migrate(engine)
+    else:
+        accounts.wait(engine)
+    if connections and engine.dialect.name == "postgresql":
+        held = [engine.connect() for _ in range(connections)]
+        for conn in held:
+            conn.close()  # back to the pool, still open
     SessionLocal.configure(bind=engine)
+    return engine
 
 
 def new_revision(message: str) -> list[str]:

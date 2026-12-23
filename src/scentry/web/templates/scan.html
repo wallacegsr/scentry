@@ -50,7 +50,7 @@
 {% endif %}
 {% if scan.notice %}<p class="muted small">Notification: {{ {"sent": "sent", "quiet": "nothing worth one", "stale": "not sent, finished too long before the notifier saw it"}.get(scan.notice, scan.notice) }}</p>{% endif %}
 
-{% if scan.status == "done" and (ai.models or ai.notes) %}
+{% if scan.status == "done" and (ai.models or ai.notes or ai.kept_local) %}
 <section class="card" id="review">
   <div class="card-head"><h2>{{ icon("spark", 16) }} Review</h2></div>
   <div class="card-body">

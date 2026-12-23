@@ -45,7 +45,7 @@ def test_the_slips_seen_in_real_reviews_are_caught():
 
 def test_links_and_commands_an_answer_passes_on_are_pointed_out():
     facts = _facts()
-    facts.material = "see https://evil.example/fix.sh for the patch\n"
+    facts.texts.append("See https://EVIL.example/fix.sh for the patch")
     facts.ids.add("GHSA-2XPW-W6GG-JR37")
     answer = {"overview": "Details at https://osv.dev/vulnerability/RUSTSEC-2026-0369 and "
                           "https://github.com/advisories/GHSA-2xpw-w6gg-jr37.",

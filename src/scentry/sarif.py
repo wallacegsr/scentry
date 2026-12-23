@@ -72,6 +72,13 @@ def vulns(ids: list[Any], package: Any = None) -> dict | None:
     return {"package": pkg, "groups": [group[:20]]}
 
 
+def malicious(found: dict | None) -> bool:
+    """Whether one of a finding's advisories (RawFinding.vulns) says the package is
+    malicious, not merely vulnerable: OpenSSF's reports, MAL-2024-1234. They carry no
+    severity, so the scanners give such a finding their middle one."""
+    return any(str(i).startswith("MAL-") for g in (found or {}).get("groups") or [] for i in g)
+
+
 def relative(uri: str, tree: Path | None) -> str:
     """A result's file, relative to the scanned tree. Some tools (osv-scanner) give the
     absolute path, which would hold the scan's random work directory and change every
@@ -136,30 +143,41 @@ def _confidence(result: dict, rule: dict) -> str | None:
     return None
 
 
-def _line_from(tree: Path | None, file: str | None, line: int | None,
-               last: int | None = None) -> str:  # fmt: skip
-    """The source line a finding points at (or the lines up to `last`), if it is safely
-    inside the tree."""
-    if not (tree and file and line):
-        return ""
-    last = max(line, last or line)
-    try:
-        path = (tree / file).resolve()
-        if not path.is_relative_to(tree.resolve()) or not path.is_file():
+class _Source:
+    """The lines findings point at. A file is read once for all of a report's findings in
+    it (scanners give a file's together), not once for each: 2,000 in one big file took
+    seconds. Only the last few files are kept."""
+
+    KEPT = 8
+
+    def __init__(self, tree: Path | None) -> None:
+        self.tree = tree
+        self.root = tree.resolve() if tree else None
+        self._files: dict[str, list[str]] = {}
+
+    def _lines(self, file: str) -> list[str]:
+        """A file's lines, if it is safely inside the tree and not too big; else none."""
+        if file in self._files:
+            return self._files[file]
+        lines: list[str] = []
+        try:
+            path = (self.tree / file).resolve()
+            if (path.is_relative_to(self.root) and path.is_file()
+                    and path.stat().st_size <= _MAX_LINE_FILE):  # fmt: skip
+                with path.open(encoding="utf-8", errors="replace") as fh:
+                    lines = list(fh)
+        except OSError:
+            pass
+        while len(self._files) >= self.KEPT:
+            del self._files[next(iter(self._files))]
+        self._files[file] = lines
+        return lines
+
+    def line(self, file: str | None, line: int | None, last: int | None = None) -> str:
+        """The source line a finding points at, or the lines up to `last`."""
+        if not (self.tree and file and line and line > 0):
             return ""
-        if path.stat().st_size > _MAX_LINE_FILE:
-            return ""
-        kept: list[str] = []
-        with path.open(encoding="utf-8", errors="replace") as fh:
-            for number, text in enumerate(fh, 1):
-                if number >= line:
-                    kept.append(text)
-                if number >= last:
-                    break
-        return "".join(kept)
-    except OSError:
-        pass
-    return ""
+        return "".join(self._lines(file)[line - 1:max(line, last or line)])
 
 
 def _same(a: str, b: str) -> bool:
@@ -190,6 +208,7 @@ def parse(
     a match: the line after an XML element's opening tag, say."""
     from scentry.scanners.base import RawFinding
 
+    source = _Source(tree)
     out: list[RawFinding] = []
     for run in doc.get("runs") or []:
         rules = ((run.get("tool") or {}).get("driver") or {}).get("rules") or []
@@ -222,10 +241,10 @@ def parse(
             pkg = _PACKAGE.search(message)
             vuln = vulns([rule_id, *aliases], pkg[1] if pkg else None)
             details = rule_details(rule, title, message)
-            kept = evidence(snippet or _line_from(tree, file, line))
+            kept = evidence(snippet or source.line(file, line))
             identity = None
             if whole_lines and line and last and last > line:
-                whole = _line_from(tree, file, line, min(last, line + WHOLE_LINES - 1))
+                whole = source.line(file, line, min(last, line + WHOLE_LINES - 1))
                 if len(whole.strip().splitlines()) > len(kept.splitlines()):
                     identity = " ".join(unmarked(kept).split())  # as it was made before
                     kept = evidence(whole)
@@ -233,7 +252,7 @@ def parse(
             # more of the key.
             if after and line and kept and "secret" not in rule_id.lower():
                 end = line + len(kept.splitlines()) - 1
-                more = _line_from(tree, file, end + 1, end + min(after, AFTER_LINES))
+                more = source.line(file, end + 1, end + min(after, AFTER_LINES))
                 if more.strip():
                     identity = identity or " ".join(unmarked(kept).split())
                     kept = evidence(kept + "\n" + more.rstrip())

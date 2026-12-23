@@ -92,8 +92,9 @@ class ScanContext:
     tree: Path | None = None  # None when the scanner fetches the code itself
     shallow: str | None = None  # why only the latest commit was fetched, when it was
     off: frozenset[str] = frozenset()  # scanners turned off in the portal
+    private: bool = False  # the repository is private, or isn't known to be public
     # The secrets Gitleaks found, for as long as the scan runs: blanked wherever another
-    # scanner's finding quotes one (leaks.scrub). Never stored.
+    # scanner's results quote one (masking.Mask). Never stored.
     secrets: set[str] = field(default_factory=set)
     # Gitleaks' (commit, file, line) of each secret only in the git history (leaks.history_only).
     history_only: set[tuple[str, str, int]] = field(default_factory=set)
@@ -139,6 +140,11 @@ class ToolScanner(Scanner):
     def not_applicable(self, res: proc.Result) -> bool:
         return False
 
+    def failed(self, res: proc.Result) -> str | None:
+        """Why its report can't be used, though it wrote one: a report without findings
+        would say that everything found before is fixed."""
+        return None
+
     def read(self, text: str, ctx: ScanContext) -> list[RawFinding]:
         """The report's findings. Everything in it is untrusted text: clean it
         (sarif.clean, sarif.evidence)."""
@@ -153,6 +159,8 @@ class ToolScanner(Scanner):
         res = proc.run(self.command(ctx, out), cwd=ctx.tree, timeout=ctx.settings.scanner_timeout)
         if self.not_applicable(res):
             return ScannerRun(self.name, "not_applicable")
+        if why := self.failed(res):
+            return ScannerRun(self.name, "error", why)
         try:
             found = self.read(res.stdout if self.report_on_stdout else out.read_text("utf-8"), ctx)
         except (OSError, UnicodeDecodeError, json.JSONDecodeError):

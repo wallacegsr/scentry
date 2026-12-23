@@ -14,8 +14,10 @@ def main() -> None:
     sub.add_parser("hass-sync", help="follow what Home Assistant's Marketplace has installed")
     sub.add_parser("notify", help="send notifications about scan results")
     sub.add_parser("ai", help="answer requests for AI explanations (needs a model set up)")
-    sub.add_parser("migrate", help="bring the database to the newest schema (every service "
-                                   "also does this when it starts)")  # fmt: skip
+    sub.add_parser("db-setup", help="bring the database to the newest schema and give each "
+                                    "service its own account in it, then sleep")  # fmt: skip
+    sub.add_parser("migrate", help="bring the database to the newest schema (a service with "
+                                   "the owner's account also does when it starts)")  # fmt: skip
     reset = sub.add_parser("reset-password", help="set a new admin password when it's "
                                                   "forgotten (run it in the web container)")
     how = reset.add_mutually_exclusive_group()
@@ -42,6 +44,10 @@ def main() -> None:
         from scentry import passwords
 
         sys.exit(passwords.reset(generate=args.generate, use_env=args.use_env))
+    elif args.command == "db-setup":
+        from scentry import accounts
+
+        accounts.main()
     elif args.command == "migrate":
         from scentry import db
         from scentry.config import get_settings

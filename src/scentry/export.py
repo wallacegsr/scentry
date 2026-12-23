@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import csv
 import datetime
+import hashlib
 import io
 import re
 from pathlib import PurePosixPath
@@ -24,9 +25,9 @@ from typing import Any
 from urllib.parse import quote, urlencode
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, undefer
 
-from scentry import __version__
+from scentry import __version__, history, masking
 from scentry.findings import issues
 from scentry.models import (
     SEVERITY_RANK,
@@ -52,10 +53,19 @@ def _iso(dt: datetime.datetime | None) -> str | None:
     return dt.isoformat(timespec="seconds") + "Z" if dt else None
 
 
+def identity(f: Finding) -> str:
+    """What tells a finding apart in every export: its fingerprint, a hash that includes the
+    code it was found in. With a secret blanked there, a hash of its id instead: trying
+    passwords on that code until the fingerprint fits would give a short one away."""
+    if f.scanner in SECRET_SCANNERS or not masking.masked(f):  # Gitleaks' has none of it
+        return f.fingerprint
+    return hashlib.sha256(f"scentry:{f.target_id}:{f.id}".encode()).hexdigest()
+
+
 def finding_dict(f: Finding) -> dict[str, Any]:
     return {
         "id": f.id,
-        "fingerprint": f.fingerprint,
+        "fingerprint": identity(f),
         "scanner": f.scanner,
         "rule_id": f.rule_id,
         "title": f.title,
@@ -149,14 +159,6 @@ def _answers(session: Session, kind: str, ids: list[int]) -> dict[int, list[dict
     return out
 
 
-def _latest_result(target: Target) -> Scan | None:
-    version = target.installed_version if target.origin == "hacs" else None
-    for scan in target.scans:  # newest first
-        if scan.status == "done" and scan.verdict and (version is None or scan.ref == version):
-            return scan
-    return None
-
-
 def target_dict(session: Session, target: Target, *, scans: int = SCANS_PER_TARGET,
                 reports: bool = True, ai: bool = False) -> dict[str, Any]:  # fmt: skip
     """`ai`: with every model's explanation of each finding ("ai") and review of each
@@ -164,8 +166,11 @@ def target_dict(session: Session, target: Target, *, scans: int = SCANS_PER_TARG
     found = session.scalars(select(Finding).where(Finding.target_id == target.id)).all()
     found = sorted(found, key=lambda f: (f.status != "open", SEVERITY_RANK.get(f.severity, 9),
                                          f.scanner, f.file or ""))  # fmt: skip
-    latest = _latest_result(target)
-    listed = ([latest] if latest else []) + list(target.scans[:scans])
+    latest = history.newest(session, [target])[target.id].graded
+    big = [undefer(c) for c in (Scan.report, Scan.diff)] if reports else []
+    recent = session.scalars(select(Scan).where(Scan.target_id == target.id)
+                             .order_by(Scan.id.desc()).limit(scans).options(*big)).all()
+    listed = ([latest] if latest else []) + list(recent)
     explained = _answers(session, "finding", [f.id for f in found]) if ai else {}
     reviewed = _answers(session, "scan", list({s.id for s in listed})) if ai else {}
 
@@ -213,12 +218,13 @@ def target_dict(session: Session, target: Target, *, scans: int = SCANS_PER_TARG
         # Rules suppressed in some files: their findings now and the ones scans find later.
         "rule_suppressions": [rule_suppression_dict(r, utcnow())
                               for r in target.rule_suppressions],  # fmt: skip
-        "scans": [scan_out(s) for s in target.scans[:scans]],
+        "scans": [scan_out(s) for s in recent],
     }
 
 
-CONTAINS = ("Findings with excerpts of the scanned code (secrets Gitleaks found are "
-            "blanked), file paths and scan results")
+CONTAINS = ("Findings with excerpts of the scanned code (the secrets Gitleaks found in it, "
+            "and passwords and keys told by their names, are blanked), file paths and scan "
+            "results")
 CONTAINS_AI = ", and what the AI's models answered about them"
 
 
@@ -267,7 +273,7 @@ def sarif(session: Session, target: Target) -> dict[str, Any]:
             "ruleId": rule,
             "level": SARIF_LEVEL.get(f.severity, "warning"),
             "message": {"text": f.message or f.title},
-            "partialFingerprints": {"scentry/v1": f.fingerprint},
+            "partialFingerprints": {"scentry/v1": identity(f)},
             "properties": {"severity": f.severity, "scanner": f.scanner,
                            "first_seen_at": _iso(f.first_seen_at)},
         }  # fmt: skip
@@ -293,7 +299,7 @@ def sarif(session: Session, target: Target) -> dict[str, Any]:
         "results": results,
         "properties": {"target": target.name, "source": target.source},
     }  # fmt: skip
-    latest = _latest_result(target)
+    latest = history.newest(session, [target])[target.id].graded
     if target.profile == "owned" and latest and latest.commit_sha:
         run["versionControlProvenance"] = [{"repositoryUri": target.source,
                                             "revisionId": latest.commit_sha}]  # fmt: skip

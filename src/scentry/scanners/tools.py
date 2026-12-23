@@ -3,9 +3,12 @@ docs/development.md."""
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 import re
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -75,8 +78,9 @@ class Gitleaks(SarifScanner):
     info = Info("Gitleaks", "Secrets, through the git history", "Part of its version",
                 "https://github.com/gitleaks/gitleaks",
                 ("github", "gitleaks/gitleaks"), ("gitleaks", "version"),
-                "With it off, a secret another scanner's finding quotes isn't blanked: "
-                "it's kept there as it is, and sent to the AI's model with it.")  # fmt: skip
+                "With it off, a secret another scanner's finding quotes is blanked only "
+                "where a name gives it away (a password, a token, an API key): any other is "
+                "kept there as it is, and sent to the AI's model with it.")  # fmt: skip
     severity_floor = "high"
 
     def prepare(self, doc: Any, ctx: ScanContext) -> None:
@@ -119,24 +123,66 @@ class OsvScanner(SarifScanner):
     RustSec also publishes notices that a crate is unmaintained, which osv-scanner reports
     as vulnerabilities, and in SARIF can't tell apart from them. When a Rust advisory is
     found, osv-scanner's JSON report is read as well, for RustSec's own mark on each: an
-    unmaintained crate is graded low. It gets no fixes, but no flaw in it is known."""
+    unmaintained crate is graded low. It gets no fixes, but no flaw in it is known.
+
+    It asks osv.dev about each package by name. For a private repository
+    (SCENTRY_OSV_OFFLINE) it downloads all of the advisories instead, for the languages
+    the repository uses, and compares them here: no name leaves this server."""
 
     name = executable = "osv-scanner"
     info = Info("OSV-Scanner", "Known-vulnerable dependencies",
-                "Asked of osv.dev for each scan", "https://github.com/google/osv-scanner",
+                "Asked of osv.dev for each scan; for a private repository, compared here with "
+                "advisories downloaded once a day", "https://github.com/google/osv-scanner",
                 ("github", "google/osv-scanner"), ("osv-scanner", "--version"))  # fmt: skip
+    download = False  # this run may download advisories (offline only)
+
+    @staticmethod
+    def offline(ctx: ScanContext) -> bool:
+        which = ctx.settings.osv_offline
+        return which == "always" or (which == "private" and ctx.private)
 
     def command(self, ctx: ScanContext, out: Path, fmt: str = "sarif") -> list[str]:
+        # --offline also stops it asking deps.dev which packages a manifest without a
+        # lockfile leads to.
+        offline = ["--offline"] if self.offline(ctx) else []
+        if offline and self.download:
+            offline.append("--download-offline-databases")
         return [
-            "osv-scanner", "scan", "source", "--recursive",
+            "osv-scanner", "scan", "source", "--recursive", *offline,
             "--format", fmt, "--output", str(out), ".",
         ]  # fmt: skip
 
     def not_applicable(self, res: proc.Result) -> bool:
         return res.returncode == 128  # no package sources found
 
-    def run(self, ctx: ScanContext) -> ScannerRun:
+    def failed(self, res: proc.Result) -> str | None:
+        """It reports what it could compare, and says on the side that it couldn't get
+        the advisories, or not for every language."""
+        lost = {language: why for language, why in _NO_ADVISORIES.findall(res.stderr or "")
+                if "returned 404" not in why}  # osv.dev has none for it: nothing is missed
+        if lost:
+            said = "; ".join(f"{k}: {v[:150]}" for k, v in sorted(lost.items())[:4])
+        elif m := _NOT_ASKED.search(res.stderr or ""):
+            said = f"asking osv.dev: {m[1][:300]}"
+        else:
+            return None
+        return f"it couldn't get the advisories. {said}"
+
+    def _found(self, ctx: ScanContext) -> ScannerRun:
+        if not self.offline(ctx):
+            return super().run(ctx)
+        self.download = not _keep_a_day()
         run = super().run(ctx)
+        if not self.download and run.state == "error" and _NOT_HERE in run.detail:
+            self.download = True  # a language not seen before, or its file was a day old
+            run = super().run(ctx)
+        self.download = False  # what it needs is here now
+        if run.state == "ok":
+            run.detail = "compared here with osv.dev's advisories: no package name was sent"
+        return run
+
+    def run(self, ctx: ScanContext) -> ScannerRun:
+        run = self._found(ctx)
         # Its primaryLocationLineHash is computed from the absolute path, which holds the
         # scan's random work directory. A vulnerability (the rule) in a package in a file
         # is what stays the same from one scan to the next.
@@ -186,6 +232,28 @@ class OsvScanner(SarifScanner):
             return json.loads(out.read_text("utf-8"))
         except (subprocess.TimeoutExpired, OSError, ValueError):
             return None
+
+
+# On its standard error, offline: a line for each language ("npm") without advisories, and
+# why; and when it asks osv.dev, that it didn't get all of the answers.
+_NO_ADVISORIES = re.compile(r"could not load db for ([^\n]{1,60}?) ecosystem: ([^\n]*)")
+_NOT_ASKED = re.compile(r"\(extracting as vulnmatch/osvdev\) *([^\n]*)")
+_NOT_HERE = "no offline version of the OSV database"
+
+
+def _keep_a_day() -> bool:
+    """Delete the advisories downloaded more than a day ago, so that they're downloaded
+    again: some 225 MB for npm, so not for every scan. False: there's no folder that lasts
+    to keep them in. osv-scanner keeps them where the cache is, one file for each
+    language."""
+    cache = os.environ.get("XDG_CACHE_HOME")
+    if not cache:
+        return False
+    for file in Path(cache, "osv-scalibr").glob("*/all.zip"):
+        with contextlib.suppress(OSError):
+            if time.time() - file.stat().st_mtime > 86400:
+                file.unlink()
+    return True
 
 
 _COMMIT_IN = re.compile(r"at commit ([0-9a-f]{7,64})")

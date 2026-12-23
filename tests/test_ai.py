@@ -61,7 +61,8 @@ def provider(fake, model="claude-opus-5-5"):
 
 
 def owned_finding(session, **kw):
-    t = Target(name="app", profile="owned", source="https://git.example/me/app.git")
+    t = Target(name="app", profile="owned", source="https://git.example/me/app.git",
+               private=False)  # fmt: skip
     session.add(t)
     session.flush()
     scan = Scan(target_id=t.id, status="done", ref="main", verdict="C", score=72, complete=True)
@@ -636,7 +637,8 @@ def test_new_scans_are_reviewed_unasked(session):
     gets a review from the models named; one with the same result as a reviewed scan
     before it doesn't, nor a failed or old one."""
     _set_up(session, 1, 2)
-    t = Target(name="app", profile="owned", source="https://git.example/me/app.git")
+    t = Target(name="app", profile="owned", source="https://git.example/me/app.git",
+               private=False)  # fmt: skip
     session.add(t)
     session.commit()
 
@@ -874,7 +876,93 @@ def test_a_request_waiting_for_a_model_it_may_no_longer_go_to_isnt_sent(session,
     f.target.private = True
     note = ai.request(session, "finding", f.id, f.target_id, "admin")
     assert ai.run_once(session, provider(claude), settings) == "error"
-    assert note.error == ai.KEPT_LOCAL and len(claude.calls) == 1
+    assert "models on this network only, as it's private." in note.error
+    assert len(claude.calls) == 1
+
+
+ONE_OF_OLLAMAS = {"models": [{"name": "helper:latest", "remote_host": "https://ollama.com:443",
+                              "remote_model": "gpt-oss:120b"}, {"name": "qwen3:4b"}]}  # fmt: skip
+
+
+def test_a_cloud_model_under_another_name_is_found_out_before_anything_is_sent(session, settings,
+                                                                               caplog):
+    """`ollama cp gpt-oss:120b-cloud helper`: the name doesn't say Ollama passes it on."""
+    from scentry.ai_providers import Ollama, Reply
+
+    def show(sent):
+        return Reply(200, {"remote_host": "https://ollama.com:443"} if sent["model"] == "helper"
+                     else {"details": {}})  # fmt: skip
+
+    class Http:
+        def __init__(self):
+            self.sent = []
+
+        def __call__(self, method, url, body=None, headers=None, timeout=None, stream=False):
+            if url.endswith("/api/tags"):
+                return Reply(200, ONE_OF_OLLAMAS)
+            if url.endswith("/api/show"):
+                return show(body)
+            self.sent.append(body["messages"][1]["content"])
+            return Reply(200, {"model": body["model"], "done_reason": "stop",
+                               "message": {"content": json.dumps(FINDING_ANSWER)}})  # fmt: skip
+
+    f = owned_finding(session)
+    f.target.private, f.title = None, "Shell injection, from ops@corp.example.com"
+    ai.state_row(session, 1).local = True
+    session.commit()
+    http = Http()
+    helper = Ollama("http://o", "helper", 32768, http, local=True)
+    note = ai.request(session, "finding", f.id, f.target_id, "admin")
+    assert ai.run_once(session, helper, settings) == "again"
+    assert note.status == "queued" and not http.sent and not note.tries
+    assert "runs elsewhere (https://ollama.com:443)" in caplog.text
+    # Taken up again: this repository isn't known to be public.
+    assert ai.run_once(session, helper, settings) == "error"
+    assert "as it isn't known to be public" in note.error and not http.sent
+    f.target.ai_models = "any"
+    note = ai.request(session, "finding", f.id, f.target_id, "admin")
+    assert ai.run_once(session, helper, settings) == "done"
+    assert "from [email]" in http.sent[0]  # and scrubbed, as for any model elsewhere
+    assert session.get(AiState, 1).local is False
+
+    # The check at the start finds it out too; one Ollama runs itself stays local.
+    helper = Ollama("http://o", "helper", 32768, http, local=True)
+    assert helper.check() is None and helper.local is False
+    own = Ollama("http://o", "qwen3:4b", 32768, http, local=True)
+    assert own.check() is None and own.local is True
+    own.ask("s", "ops@corp.example.com", ai.FINDING_SCHEMA)
+    assert http.sent[-1] == "ops@corp.example.com"
+
+
+def test_the_portal_says_why_no_model_is_offered(session, settings):
+    """Only a model elsewhere is set up, and the repository isn't known to be public: the
+    pages say so, and its settings can say otherwise."""
+    from scentry.web.app import create_app
+
+    client = TestClient(create_app(settings.model_copy(update={"admin_password": "pw"})),
+                        follow_redirects=False)  # fmt: skip
+    f = owned_finding(session)
+    f.target.private = None
+    session.add(AiState(id=1, configured=True, provider="anthropic", model="claude-opus-5-5",
+                        seen_at=utcnow()))  # fmt: skip
+    session.commit()
+    tid = f.target_id
+    pages = [f"/findings/{f.id}", f"/scans/{f.last_seen_scan_id}", f"/targets/{tid}"]
+    for path in pages:
+        page = client.get(path, auth=("admin", "pw")).text
+        assert "No model set up can be asked:" in page, path
+        assert "as it isn&#39;t known to be public" in page
+        assert f'href="/targets/{tid}?tab=settings#ai-review"' in page
+        assert "with Claude</button>" not in page
+    settings_tab = client.get(f"/targets/{tid}?tab=settings", auth=("admin", "pw")).text
+    assert "models on this network only: it isn&#39;t known to be public" in settings_tab
+    assert "Now left out: Claude." in settings_tab
+    client.post(f"/targets/{tid}/ai-review", auth=("admin", "pw"), data={"send": "any"})
+    for path in pages:
+        page = client.get(path, auth=("admin", "pw")).text
+        assert "with Claude</button>" in page and "No model set up" not in page
+    system = client.get("/system", auth=("admin", "pw")).text
+    assert "Anthropic, elsewhere" in system and "known to be public" in system
 
 
 def test_a_dependency_osv_scanner_worked_out_is_said_to_be_uncertain():

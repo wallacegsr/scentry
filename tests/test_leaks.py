@@ -9,7 +9,7 @@ import subprocess
 
 from fastapi.testclient import TestClient
 
-from scentry import ai, db, findings, leaks, proc, prompts
+from scentry import ai, db, findings, leaks, masking, proc, prompts
 from scentry.config import Settings
 from scentry.models import Finding, Scan, Target
 from scentry.scanners.base import RawFinding, ScanContext
@@ -191,14 +191,16 @@ def test_other_scanners_findings_never_quote_a_secret_gitleaks_found():
 
     before, found = bandit(), bandit()
     runs = [ScannerRun("bandit", "ok", findings=[found]), ScannerRun("gitleaks", "ok")]
-    leaks.scrub(runs, {secret, "abc"})  # too short a value isn't looked for
+    masking.Mask({secret, "abc"}).findings(runs)
     assert secret not in found.evidence and secret not in found.message
     assert found.evidence == 'PASSWORD = "[secret: 18 characters]"'
     assert findings.fingerprint(found) == findings.fingerprint(before)
     # Nothing to blank: nothing changes.
-    other = bandit()
-    leaks.scrub([ScannerRun("bandit", "ok", findings=[other])], set())
-    assert other.evidence == before.evidence and other.fingerprint_text is None
+    other = RawFinding("bandit", "B307", "eval", "medium", file="app.py", line=1,
+                       message="Use of eval", evidence="eval(x)  # abc")  # fmt: skip
+    masking.Mask({secret, "abc"}).findings([ScannerRun("bandit", "ok", findings=[other])])
+    assert other.evidence == "eval(x)  # abc"  # too short a value isn't looked for
+    assert other.fingerprint_text is None
 
 
 def test_a_secret_only_in_the_git_history_is_told_apart(tmp_path):

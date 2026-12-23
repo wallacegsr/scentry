@@ -337,7 +337,9 @@ def reconcile(
 
     - new fingerprint -> open; seen again after being fixed -> reopened; either way
       suppressed instead, when a standing suppression takes it in (Standing)
-    - its severity as its rule's setting says, for a repository
+    - its severity as its rule's setting says, for a repository; a package known to be
+      malicious is critical, whatever its scanner calls it, and is announced (as a new
+      finding is) if it was only now found to be
     - a suppression past its expiry -> open again, for another look (unless its scanner is
       turned off, or gone, and so can't look)
     - open and not reported any more -> fixed, but only if the scanner that found it
@@ -393,7 +395,11 @@ def reconcile(
                 f.fixed_at = None
                 f.opened_scan_id = scan.id
                 opened.append(f)
-            f.title, f.message, f.reported_severity = raw.title, raw.message, raw.severity
+            bad = sarif.malicious(raw.vulns)
+            if bad and f.status == "open" and (f.reported_severity or f.severity) != "critical":
+                f.opened_scan_id = scan.id
+            f.title, f.message = raw.title, raw.message
+            f.reported_severity = "critical" if bad else raw.severity
             f.severity = severity_of(f, set_by(target, standing.settings.get(
                 (f.scanner, f.rule_id))))  # fmt: skip
             f.category, f.file, f.line, f.evidence = raw.category, raw.file, raw.line, raw.evidence
@@ -589,6 +595,7 @@ def issues(open_findings) -> list[Issue]:
       as the worst of its findings so graded (`counted`).
     """
     by_rule: dict[tuple[str, str], Issue] = {}
+    places: dict[tuple[str, str], set[tuple[str, int | None]]] = {}  # each issue's
     by_id = {f.id: f for f in open_findings if getattr(f, "id", None) is not None}
     twins = []
     for f in open_findings:
@@ -600,13 +607,14 @@ def issues(open_findings) -> list[Issue]:
         if issue is None:
             issue = by_rule[key] = Issue(f.scanner, f.rule_id, f.title, f.severity, 0,
                                          counted=graded(f), kind=_kind(f))  # fmt: skip
+            places[key] = set()
         issue.count += 1
         issue.kind = _weightier(issue.kind, _kind(f))
         issue.counted = _worse(issue.counted, graded(f))
         if SEVERITY_RANK.get(f.severity, 9) < SEVERITY_RANK.get(issue.severity, 9):
             issue.severity, issue.title = f.severity, f.title
         if f.file:
-            issue.places = issue.places | {(f.file, f.line)}
+            places[key].add((f.file, f.line))
     for f in twins:
         holder = by_id.get(f.same_as)
         issue = by_rule.get((holder.scanner, holder.rule_id)) if holder is not None else None
@@ -618,6 +626,8 @@ def issues(open_findings) -> list[Issue]:
             issue.also.append(also)  # not the rule itself (a package at another version)
         if SEVERITY_RANK.get(f.severity, 9) < SEVERITY_RANK.get(issue.severity, 9):
             issue.severity = f.severity  # the worse of the two reports
+    for key, issue in by_rule.items():
+        issue.places = frozenset(places[key])
     ordered = sorted(by_rule.values(), key=lambda i: (SEVERITY_RANK.get(i.severity, 9),
                                                        -i.count, i.scanner, i.rule_id))  # fmt: skip
     kept: list[Issue] = []

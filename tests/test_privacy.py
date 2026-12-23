@@ -36,10 +36,14 @@ def test_identifying_details_are_scrubbed_but_not_what_findings_are_about():
 
 
 def test_a_private_repositorys_names_are_private_words(settings):
-    t = Target(name="secret-app", profile="owned", source="https://github.com/acme/secret-app.git")
+    t = Target(name="secret-app", profile="owned", source="https://github.com/acme/secret-app.git",
+               private=False)  # fmt: skip
     assert privacy.words(settings, t) == []
-    t.private = True
-    assert privacy.words(settings, t) == ["acme/secret-app", "secret-app", "acme"]
+    for private in (True, None):  # or not known to be public
+        t.private = private
+        assert privacy.words(settings, t) == ["acme/secret-app", "secret-app", "acme"]
+    app = Target(name="fancy-card", profile="ha", source="someone/fancy-card")
+    assert privacy.words(settings, app) == []  # published
     more = settings.model_copy(update={"ai_private_words": "Initech, , ab"})
     assert "Initech" in privacy.words(more, None) and "ab" not in privacy.words(more, None)
 
@@ -61,21 +65,47 @@ def test_a_model_is_local_by_its_address_unless_said(settings, provider, url, sa
     assert ai_providers.is_local(s) is local
 
 
-def test_a_private_repository_goes_to_local_models_only(session, settings):
+@pytest.mark.parametrize(("provider", "model", "said", "local"), [
+    ("ollama", "gpt-oss:20b", None, True),
+    ("ollama", "gpt-oss:120b-cloud", None, False),
+    ("ollama", "gpt-oss:120b-Cloud", True, False),  # Ollama passes it on, whatever is said
+    ("ollama", "kimi-k2:cloud", None, False),
+    ("ollama", "cloud-helper:9b", None, True),
+    ("ollama", "my-cloud", None, True),  # a name, not a tag
+    ("openai", "gpt-oss:120b-cloud", None, False),  # Ollama's OpenAI-compatible API
+    ("openai", "gpt-oss:120b-cloud", True, True),  # another server's own name for one
+])
+def test_a_model_in_ollamas_cloud_isnt_local(settings, provider, model, said, local):
+    s = settings.model_copy(update={"ai_provider": provider, "ai_model": model, "ai_local": said,
+                                    "ai_base_url": "http://192.168.1.5:11434"})  # fmt: skip
+    assert ai_providers.is_local(s) is local
+    assert ai_providers.make(s)[0].local is local
+
+
+def test_only_a_public_repository_goes_to_models_elsewhere(session, settings):
     t = Target(name="app", profile="owned", source="https://github.com/me/app.git")
     session.add(t)
     remote = AiState(id=1, configured=True, provider="openai", model="m", local=False)
     near = AiState(id=2, configured=True, provider="llamacpp", model="q", local=True)
     session.add_all([remote, near])
     session.commit()
-    assert ai.sends_to(t) == "any" and [m.id for m in ai.models_for(session, t)] == [1, 2]
-    t.private = True
+    # Not known to be public: on a Git server of one's own, or GitHub didn't answer.
     assert ai.sends_to(t) == "local" and [m.id for m in ai.models_for(session, t)] == [2]
-    t.ai_models = "any"  # its settings say otherwise
-    assert [m.id for m in ai.models_for(session, t)] == [1, 2]
+    assert ai.kept_local(t) == "it isn't known to be public"
+    t.private = True
+    assert [m.id for m in ai.models_for(session, t)] == [2]
+    assert ai.kept_local(t) == "it's private"
+    t.private = False
+    assert ai.sends_to(t) == "any" and [m.id for m in ai.models_for(session, t)] == [1, 2]
+    assert ai.kept_local(t) is None
+    t.ai_models, t.private = "any", True  # its settings say otherwise
+    assert [m.id for m in ai.models_for(session, t)] == [1, 2] and ai.kept_local(t) is None
     t.ai_models, t.private = "local", False
     assert [m.id for m in ai.models_for(session, t)] == [2]
+    assert ai.kept_local(t) == "its settings say so"
     assert ai.auto_slots("all", "off", [m.id for m in ai.models_for(session, t)]) == [2]
+    app = Target(name="Fancy", profile="ha", source="someone/fancy")
+    assert ai.sends_to(app) == "any"  # published
 
 
 def test_a_minimal_notification_says_nothing_about_the_code(settings):
@@ -115,13 +145,42 @@ def test_old_scans_and_earlier_answers_are_cleared_out(session):
     session.add_all([old_review, kept])
     session.commit()
 
-    assert retention.prune(session, 0, now) == 0
-    assert retention.prune(session, 30, now) == 1
+    assert retention.prune(session, 0, now) == (0, 0)
+    assert retention.prune(session, 30, now) == (1, 0)
     left = {s.id for s in session.query(Scan)}
     assert left == {pointed_to, other_ref, recent, latest, running}
     assert session.get(AiNote, old_review.id) is None
     session.refresh(kept)
     assert kept.earlier is None
+
+
+def test_findings_fixed_long_ago_are_cleared_out(session):
+    """They quote the code they were found in."""
+    now = datetime.datetime(2026, 12, 10)
+    t = Target(name="app", profile="owned", source="https://git.example/app.git")
+    session.add(t)
+    session.flush()
+    scans = [Scan(target_id=t.id, status="done", queued_at=now, finished_at=at) for at in
+             (now - datetime.timedelta(days=100), now)]  # fmt: skip
+    session.add_all(scans)
+    session.flush()
+    ids = {}
+    for status, days in (("fixed", 60), ("fixed", 5), ("open", None), ("suppressed", None)):
+        f = Finding(target_id=t.id, fingerprint=f"{status}{days}", scanner="s", rule_id="r",
+                    title="t", severity="low", status=status, evidence="code",
+                    last_seen_scan_id=scans[0].id if days == 60 else scans[1].id,
+                    fixed_at=now - datetime.timedelta(days=days) if days else None)  # fmt: skip
+        session.add(f)
+        session.flush()
+        ids[status, days] = f.id
+        session.add(AiNote(kind="finding", subject_id=f.id, target_id=t.id, slot=1,
+                           status="done"))  # fmt: skip
+    session.commit()
+    gone = ids.pop(("fixed", 60))
+    assert retention.prune(session, 0, now) == (0, 0)
+    assert retention.prune(session, 30, now) == (1, 1)  # and the scan only it pointed to
+    assert {f.id for f in session.query(Finding)} == set(ids.values()) and gone not in ids.values()
+    assert {n.subject_id for n in session.query(AiNote)} == set(ids.values())
 
 
 def test_the_console_gets_each_messages_first_line_only(settings):

@@ -15,10 +15,15 @@ Nothing is sent until someone presses one, or a new scan is
 scanners recorded: titles, rule ids, messages, file paths, vulnerability ids, whether
 it's about security, a bug or code quality, how sure
 the scanner is of its rule, the verdict, and the short excerpts of code kept as evidence
-(a few lines each). Never a checkout, a token or a password. A secret Gitleaks found
-is blanked in every finding, not only its own: a password another scanner flags too
-reaches the model as a note such as `[secret: 18 characters]`. Answers stay on the page
-they were asked from; **Ask again** replaces one.
+(a few lines each). Never a checkout. Secrets in those excerpts are blanked before a
+finding is kept, whichever scanner reports it: the ones Gitleaks found, and the ones it
+passes over because they're weak, when a name gives them away (`password = "hunter2"`,
+an API key's variable, a `--password` option, the password in an address). The model sees
+a note such as `[secret: 18 characters]` instead. A value that plainly isn't a secret (a
+field's name, `${TOKEN}`, an address) stays, as it's what shows such a finding to be
+wrong. This is a safety net, not a promise: a secret with nothing to tell it by can still
+be in an excerpt. Answers stay on the page they were asked from; **Ask again** replaces
+one.
 
 A scan's review gets the findings listed by rule, as the score counts them: a rule found
 in 600 generated pages is one entry, with how many places, which folders, and a couple
@@ -78,7 +83,7 @@ has every setting.
 | Provider | Set | Notes |
 |---|---|---|
 | `anthropic` (default) | `SCENTRY_ANTHROPIC_API_KEY` from the [Anthropic Console](https://console.anthropic.com) | Claude Opus 5.5 unless `SCENTRY_AI_MODEL` says otherwise. Billed per use. When Claude's safety checks decline a request (security findings can read like attack work), Anthropic's fallback model answers it instead. |
-| `ollama` | `SCENTRY_AI_MODEL`, and `SCENTRY_AI_BASE_URL` unless Ollama runs on the Docker host (`http://host.docker.internal:11434`) | Nothing leaves your network. Ollama must listen beyond 127.0.0.1 (`OLLAMA_HOST=0.0.0.0`) and have the model pulled. Its own API is used, so the model is loaded with `SCENTRY_AI_CONTEXT` tokens of context (32768), and material that doesn't fit is refused, never quietly cut. |
+| `ollama` | `SCENTRY_AI_MODEL`, and `SCENTRY_AI_BASE_URL` unless Ollama runs on the Docker host (`http://host.docker.internal:11434`) | Nothing leaves your network, unless the model is one Ollama runs in [its cloud](#private-code-and-models-elsewhere). Ollama must listen beyond 127.0.0.1 (`OLLAMA_HOST=0.0.0.0`) and have the model pulled. Its own API is used, so the model is loaded with `SCENTRY_AI_CONTEXT` tokens of context (32768), and material that doesn't fit is refused, never quietly cut. |
 | `llamacpp` | `SCENTRY_AI_BASE_URL` unless llama-server runs on the Docker host (`http://host.docker.internal:8080`), `SCENTRY_AI_API_KEY` if it was started with `--api-key` | Nothing leaves your network. llama.cpp's llama-server must listen beyond 127.0.0.1 (`--host 0.0.0.0`). Besides its OpenAI-compatible API, its own endpoints are used for what that API can't say: the model's name (its `--alias`, else its file's name, unless `SCENTRY_AI_MODEL` gives one), whether it's still loading, and how much context a request gets, so material that doesn't fit is refused, counted by the model's own tokenizer, never cut. [llama.cpp](#llamacpp) |
 | `openai` | `SCENTRY_AI_MODEL`, `SCENTRY_AI_BASE_URL` (OpenAI's unless set), `SCENTRY_AI_API_KEY` if the server wants one | Any OpenAI-compatible chat API: OpenAI, Gemini, DeepSeek, OpenRouter, LM Studio, vLLM. One that turns down a JSON schema as the answer's format (DeepSeek's) is asked for a JSON object instead, with the schema in the prompt; every answer is checked against the schema either way. |
 
@@ -301,13 +306,28 @@ security reasoning, so their answers are best read as hints.
 A model is **local** when it runs on this machine or network. That's worked out from its
 address: a loopback or private address, a name without dots (a container's), or one
 under `.local`, `.lan`, `.internal` or `.home.arpa`. Claude never is.
-`SCENTRY_AI_LOCAL=true` (or `SCENTRY_AI_2_LOCAL`...) says so of one at a public name.
+`SCENTRY_AI_LOCAL=true` (or `SCENTRY_AI_2_LOCAL`...) says so of one at a public name. The
+System tab says of each model whether it's on this network or elsewhere.
 
-- **A private repository's findings go to local models only.** Whether it's private is
-  what GitHub says at each scan: one GitHub won't show without a token is private. A
-  repository's **Settings › AI review** can send its findings to any model, or keep
-  someone else's public one local. The portal offers only the models it may use, and
-  the ai service refuses a request waiting for one it may no longer use.
+An address on your network isn't always the end of the road:
+
+- **Ollama's cloud models** are asked through the Ollama on your machine, which passes
+  the request on to ollama.com. One named for it (`gpt-oss:120b-cloud`) is never local,
+  whatever the settings say. One under another name (a copy, or a model made from one) is
+  found out by asking Ollama before each request, and nothing has been sent by then.
+- **A gateway** (LiteLLM, Open WebUI) can pass requests on to a hosted API, and Scentry
+  can't tell. Set `SCENTRY_AI_LOCAL=false` for one that does.
+
+What each kind of model gets:
+
+- **Findings go to local models only, unless the repository is known to be public.**
+  GitHub says so at each scan. For GitLab.com, Codeberg, Bitbucket and SourceHut (and
+  GitHub, when its API doesn't answer), a repository anyone can read without a token is
+  public. One on your own Git server, or in a local folder, is treated as private. A
+  repository's **Settings › AI review** can send its findings to any model, or keep a
+  public one's local. The portal offers only the models it may use, and says why it
+  leaves the others out; the ai service refuses a request waiting for one it may no
+  longer use. Home Assistant apps are published, so any model may be asked about them.
 - **What goes to a model elsewhere is scrubbed.** Scentry replaces these with a
   placeholder:
   - e-mail addresses;
@@ -316,7 +336,7 @@ under `.local`, `.lan`, `.internal` or `.home.arpa`. Claude never is.
   - host names under `.local`, `.lan`, `.internal`, `.corp` or `.home.arpa`;
   - the user name in a home folder's path;
   - the words in `SCENTRY_AI_PRIVATE_WORDS`;
-  - and, for a private repository, its name and owner.
+  - and, for a repository that isn't known to be public, its name and owner.
 
   A model quoting the code then quotes the placeholder, so such a quote can't back a
   [suggestion](#suggestions).
