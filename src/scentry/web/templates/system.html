@@ -12,7 +12,7 @@
 <div class="page-head">
   <div class="title">{{ icon("system", 26) }}
     <div><h1>System</h1>
-      <div class="sub">The services around the scanner. Each holds its own secret and never touches scanned code.</div></div>
+      <div class="sub">The services Scentry is made of. Each has only the secrets it needs, and only the runner touches scanned code.</div></div>
   </div>
 </div>
 
@@ -33,6 +33,21 @@
 {% endif %}
 
 <div class="grid two">
+  <section class="card">
+    <div class="card-head"><h2>{{ icon("scan", 16) }} Runner</h2>{{ status(*chip["Runner"]) }}</div>
+    <div class="card-body">
+      {% if state.runner_gone %}
+        <p class="small">{% if state.runner and state.runner.seen_at %}Last heard of {{ state.runner.seen_at|ago(now) }}.
+          {%- else %}Not heard of yet.{% endif %} Nothing is scanned while it's down; scans wait and none is lost. Its output
+          says why it stopped: <span class="mono">docker compose logs runner</span>.</p>
+      {% else %}
+        <p class="small">{{ state.queue.running }} scan{{ "s" if state.queue.running != 1 }} running, {{ state.queue.queued }} waiting.</p>
+      {% endif %}
+      <p class="muted small">Fetches the code and runs the scanners on it, one scan at a time.</p>
+    </div>
+    <div class="card-foot small"><a href="/log?service=runner">Its log</a></div>
+  </section>
+
   <section class="card">
     <div class="card-head"><h2>{{ icon("ha", 16) }} Home Assistant{% if sync and sync.ha_version %} {{ sync.ha_version }}{% endif %}</h2>
       {{ status(*chip["Home Assistant"]) }}</div>
@@ -94,7 +109,7 @@
         {% if state.ai_gone and state.ai_gone|length == ai_models|length %}<p><span class="pill bad">ai service not running</span></p>{% endif %}
         <ul class="models">
           {% for m in ai_models %}
-          <li><span class="small"><strong>{{ m.model or "its model" }}</strong> · {{ providers.get(m.provider, "Anthropic") }}
+          <li><span class="small"><strong>{{ m.model or "its model" }}</strong> · {{ providers.get(m.provider, "Anthropic") }}, {{ "on this network" if m.local else "elsewhere" }}
             {%- if m.daily_limit %} · {{ m.used if m.day == now.date().isoformat() else 0 }} of {{ m.daily_limit }} today{% endif %}</span>
             {%- if m.id in state.ai_gone and state.ai_gone|length < ai_models|length %} <span class="pill bad">not answering</span>{% endif %}
             {%- if m.id in state.ai_limit %} <span class="pill warn">today's limit used up</span>{% endif %}
@@ -104,7 +119,9 @@
         </ul>
         <p class="muted small">On request, from a finding or a scan{% if ai_models|length > 1 %}: the page asks which model{% endif %}.
           {%- if ai_models|rejectattr("provider", "in", [none, "anthropic"])|list %} A smaller model is easier to mislead with text
-          planted in scanned code, and weaker at security reasoning: read its answers as hints.{% endif %}</p>
+          planted in scanned code, and weaker at security reasoning: read its answers as hints.{% endif %}
+          {%- if ai_models|rejectattr("local")|list %} A model elsewhere is sent nothing about a repository that isn't
+          known to be public, unless that repository's settings say so.{% endif %}</p>
       {% endif %}
       {% for m in state.ai_off %}<p class="error-text small">{{ m.error }}</p>{% endfor %}
     </div>
@@ -160,6 +177,8 @@
       <p class="muted small">Forgotten? Whoever runs the server sets a new one with <code>scentry reset-password</code> in the web container.</p>
       {% elif auth_mode == "proxy" %}
       <p class="small">Signed in as {{ user }} through your proxy (SCENTRY_AUTH_MODE=proxy): its password, its reset.</p>
+      {% if wide %}<p class="error-text small">SCENTRY_TRUSTED_PROXIES trusts every address in {{ wide|join(", ") }}: whatever
+        connects from one is signed in as whoever it says. Name your proxy's own address instead.</p>{% endif %}
       {% else %}
       <p class="small">No sign-in (SCENTRY_AUTH_MODE=none): whoever can reach the portal can use it.</p>
       {% endif %}

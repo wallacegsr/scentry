@@ -96,12 +96,26 @@ jobs:
             -v "$PWD/docker/try_scanners.py:/try_scanners.py:ro" scentry-try \
             python -I /try_scanners.py
 
+  # The tests don't have Docker either: the stack is brought up as compose.yaml has it, over
+  # the last release's, and its services checked for being as apart as they should be.
+  stack:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0  # with the tags, for the last release
+      - run: docker/try_stack.sh
+
   # amd64 and arm64 under one tag. Each image is signed with cosign, keyless: the
   # signature is bound to this workflow's GitHub identity, so there's no key to leak.
   # It also gets a build provenance attestation (which commit and workflow made it).
   build:
     name: ${{ matrix.image }}
-    needs: test
+    needs: [test, stack]
     if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     permissions:

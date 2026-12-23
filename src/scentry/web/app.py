@@ -7,6 +7,7 @@ from __future__ import annotations
 import base64
 import binascii
 import collections
+import contextlib
 import datetime
 import hashlib
 import ipaddress
@@ -28,7 +29,7 @@ from fastapi.responses import PlainTextResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, undefer
 
 from scentry import (
     __version__,
@@ -40,6 +41,7 @@ from scentry import (
     factcheck,
     findings,
     hass_sync,
+    history,
     logs,
     notify,
     passwords,
@@ -66,6 +68,7 @@ from scentry.models import (
     Prompt,
     RuleSetting,
     RuleSuppression,
+    RunnerState,
     Scan,
     Target,
     utcnow,
@@ -164,15 +167,6 @@ def app_parts(scan: Scan | None, name: str) -> dict | None:
             "popularity": barkley_report.popularity(rep)}  # fmt: skip
 
 
-def _graded(scans: list[Scan], version: str | None) -> Scan | None:
-    """The newest finished scan with a result: of `version` when one is given (what is
-    installed), otherwise of anything."""
-    for scan in scans:
-        if scan.status == "done" and scan.verdict and (version is None or scan.ref == version):
-            return scan
-    return None
-
-
 AI_COOKIE = "scentry_ai_model"  # the model last asked, when there are several
 
 
@@ -197,7 +191,10 @@ class Answers:
     waits: dict = field(default_factory=dict)
     # The shown answer's claims that don't match the findings (factcheck.check), a line each.
     mismatches: list = field(default_factory=list)
-    kept_local: bool = False  # models elsewhere aren't offered: ai.sends_to
+    # Why models elsewhere aren't offered (ai.kept_local); None when all of them are.
+    kept_local: str | None = None
+    target_id: int | None = None
+    every: dict[int, str] = field(default_factory=dict)  # all the models set up, by slot
 
     @property
     def set_up(self) -> set[int]:
@@ -247,12 +244,15 @@ def ai_answers(request: Request, session: Session, kind: str, subject_id: int | 
         facts = (factcheck.for_finding(subject) if kind == "finding"
                  else factcheck.for_scan(session, subject))  # fmt: skip
         mismatches = factcheck.check(shown.result, facts)
+    names = ai_providers.names({m.id: (m.model, m.provider) for m in every})
     return Answers(notes, shown, ai_providers.names({n.slot: wrote(n) for n in notes}), models,
-                   ai_providers.names({m.id: (m.model, m.provider) for m in models}), pick,
+                   {m.id: names[m.id] for m in models}, pick,
                    {m.id for m in models if ai.limit_reached(m, now)},
                    ai.agreement(notes) if kind == "finding" else None,
                    waits={m.id: w for m in models if (w := ai.waiting(m, now))},
-                   mismatches=mismatches, kept_local=len(models) < len(every))  # fmt: skip
+                   mismatches=mismatches, every=names,
+                   kept_local=ai.kept_local(subject.target) if len(models) < len(every) else None,
+                   target_id=subject.target_id if subject is not None else None)  # fmt: skip
 
 
 @dataclass
@@ -327,6 +327,7 @@ def answering(names: list[str]) -> str:
 
 REFRESH_SECONDS = 10
 CATALOG_PAGE = 50  # search results shown
+SCANS_LISTED = 50  # a target's newest scans, on its Scans tab
 LOG_PAGE = 100  # log messages on a page
 PICK_MAX = 500  # findings suppressed at once
 MAX_INTERVAL_HOURS = 24 * 90  # the longest time between scheduled rescans
@@ -477,6 +478,19 @@ def level_name(level: int) -> str:
     return logging.getLevelName(level).lower() if level in LEVEL_NAMES else str(level)
 
 
+def note_change(message: str, *args: object) -> None:
+    """Something done in the portal, for the Log page: what, to what, and by whom."""
+    log.info(message, *(" ".join(a.split())[:300] if isinstance(a, str) else a for a in args))
+
+
+def how_many(n: int, what: str) -> str:
+    return f"{n} {what}{'' if n == 1 else 's'}"
+
+
+def for_days(days: int) -> str:
+    return f"for {how_many(min(days, 3650), 'day')}" if days > 0 else "for good"
+
+
 def suppression_problem(reason: str, days: int) -> str | None:
     if reason not in SUPPRESSION_REASONS:
         return "A suppression needs a reason and a justification."
@@ -499,6 +513,14 @@ def suppress_findings(chosen: list[tuple[Finding, str]], reason: str, days: int,
             "suppressed", user, until)  # fmt: skip
         finding.suppression_reason, finding.suppression_note = reason, note.strip()[:2000]
         finding.rule_suppression_id = None
+
+
+def note_suppressed(found: list[Finding], target: Target, reason: str, days: int,
+                    user: str) -> None:  # fmt: skip
+    ids = [str(f.id) for f in found]
+    note_change("%s suppressed %s of %s as %s, %s: %s.", user, how_many(len(ids), "finding"),
+                target.name, reason, for_days(days),
+                ", ".join(ids[:30]) + (f" and {len(ids) - 30} more" if len(ids) > 30 else ""))
 
 
 def folder_of(path: str) -> str:
@@ -577,12 +599,24 @@ REPO_BARS = [(g, g, g.upper()) for g in ("a", "b", "c", "d", "f")] + [
     ("none", "none", "not graded")]  # fmt: skip
 
 
-def _trusted(host: str, cidrs: list[str]) -> bool:
+def trusted_networks(addresses: list[str]) -> list[ipaddress.IPv4Network | ipaddress.IPv6Network]:
+    """SCENTRY_TRUSTED_PROXIES, read: an address alone is a network of one."""
+    networks = []
+    for written in addresses:
+        try:
+            networks.append(ipaddress.ip_network(written.strip(), strict=False))
+        except ValueError:
+            raise RuntimeError(f"SCENTRY_TRUSTED_PROXIES: {written!r} isn't an address, or a "
+                               "range of them (172.18.0.5, 10.1.2.0/30).") from None  # fmt: skip
+    return networks
+
+
+def _trusted(host: str, networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network]) -> bool:
     try:
         ip = ipaddress.ip_address(host)
     except ValueError:
         return False
-    return any(ip in ipaddress.ip_network(c, strict=False) for c in cidrs)
+    return any(ip in n for n in networks)
 
 
 class SignInLimit:
@@ -595,8 +629,9 @@ class SignInLimit:
     MAX_ADDRESSES = 10_000
 
     def __init__(self) -> None:
-        self._lock = threading.Lock()
+        self._lock = threading.Condition()  # notified when a check has ended
         self._failed: dict[str, deque[float]] = {}
+        self._checking: collections.Counter[str] = collections.Counter()
 
     def _recent(self, who: str, now: float) -> deque[float]:
         seen = self._failed.get(who, deque())
@@ -611,7 +646,8 @@ class SignInLimit:
             seen = self._recent(who, now)
             return int(self.WINDOW - (now - seen[0])) + 1 if len(seen) >= self.LIMIT else 0
 
-    def failed(self, who: str, now: float | None = None) -> None:
+    def failed(self, who: str, now: float | None = None) -> int:
+        """Count a wrong one. Returns how many that makes, LIMIT at most."""
         now = time.monotonic() if now is None else now
         with self._lock:
             if who not in self._failed and len(self._failed) >= self.MAX_ADDRESSES:
@@ -619,8 +655,32 @@ class SignInLimit:
                 if len(self._failed) >= self.MAX_ADDRESSES:
                     self._failed = {}  # that many addresses at once: start over
             seen = self._recent(who, now)
-            seen.append(now)
+            if len(seen) < self.LIMIT:
+                seen.append(now)
             self._failed[who] = seen
+            return len(seen)
+
+    @contextlib.contextmanager
+    def checking(self, who: str):
+        """Around checking a password, which is slow on purpose: a hundred guesses sent at
+        once would all be let in before the first is known to be wrong. So `who` gets as
+        many checks at a time as it has tries left, and the next waits for one to end.
+        Yields the seconds until it may try again: 0 when this one may be checked."""
+        with self._lock:
+            while not (wait := self.wait(who)):
+                left = self.LIMIT - len(self._recent(who, time.monotonic()))
+                if self._checking[who] < left:
+                    self._checking[who] += 1
+                    break
+                self._lock.wait()
+        try:
+            yield wait
+        finally:
+            if not wait:
+                with self._lock:
+                    self._checking[who] -= 1
+                    self._checking += collections.Counter()  # drops the zeros
+                    self._lock.notify_all()
 
 
 class Admin:
@@ -632,6 +692,27 @@ class Admin:
         self.settings = settings
         self.limit = SignInLimit()
         self.verified = passwords.Verified()
+
+    def check(self, request: Request, password: str, user: str | None = None) -> bool:
+        """Whether the password is right, and the user name if one is given. A wrong one
+        is counted, and logged: with the address, not with what was typed, as a password
+        is typed into the wrong field now and then. Too many: refused."""
+        who = request.client.host if request.client else ""
+        with self.limit.checking(who) as wait:
+            if wait:
+                raise HTTPException(429, "Too many wrong passwords: try again later.",
+                                    {"Retry-After": str(wait)})  # fmt: skip
+            right = user is None or secrets.compare_digest(user.encode(),
+                                                           self.settings.admin_user.encode())
+            if self.password_ok(password) and right:
+                return True
+            wrong = self.limit.failed(who)
+        log.warning("Sign-in refused: wrong %s, from %s.",
+                    "password" if user is None else "user name or password", who)  # fmt: skip
+        if wrong == self.limit.LIMIT:
+            log.warning("%d wrong passwords from %s in %d minutes: it's refused for a while, "
+                        "whatever it sends.", wrong, who, self.limit.WINDOW // 60)  # fmt: skip
+        return False
 
     def password_ok(self, password: str) -> bool:
         with db.SessionLocal() as session:
@@ -645,7 +726,7 @@ class Admin:
 
 def make_auth(settings: Settings, admin: Admin | None = None):
     admin = admin or Admin(settings)
-    limit = admin.limit
+    proxies = trusted_networks(settings.trusted_proxies)
 
     def require_user(request: Request) -> str:
         if settings.auth_mode == "none":
@@ -653,27 +734,24 @@ def make_auth(settings: Settings, admin: Admin | None = None):
         if settings.auth_mode == "proxy":
             # The header means something only when it comes from the proxy itself.
             peer = request.client.host if request.client else ""
-            if not _trusted(peer, settings.trusted_proxies):
+            if not _trusted(peer, proxies):
+                if admin.limit.failed(peer) == 1:  # once in a while, not for each request
+                    log.warning("Refused: %s isn't one of SCENTRY_TRUSTED_PROXIES.", peer)
                 raise HTTPException(403, "Not from a trusted proxy.")
-            user = request.headers.get(settings.proxy_user_header)
-            if not user:
+            named = request.headers.getlist(settings.proxy_user_header)
+            if len(named) > 1:  # the visitor's own beside the proxy's: which is whose?
+                raise HTTPException(400, "More than one user header.")
+            if not named or not named[0]:
                 raise HTTPException(401, "Not signed in.")
-            return user
+            return named[0]
         scheme, _, value = request.headers.get("authorization", "").partition(" ")
         if scheme.lower() == "basic":
-            who = request.client.host if request.client else ""
-            if wait := limit.wait(who):
-                raise HTTPException(429, "Too many wrong passwords: try again later.",
-                                    {"Retry-After": str(wait)})  # fmt: skip
             try:
                 user, _, password = base64.b64decode(value).decode("utf-8").partition(":")
             except (binascii.Error, UnicodeDecodeError):
                 user = password = ""
-            user_ok = secrets.compare_digest(user.encode(), settings.admin_user.encode())
-            pass_ok = admin.password_ok(password)
-            if user_ok and pass_ok:
+            if admin.check(request, password, user):
                 return user
-            limit.failed(who)
         raise HTTPException(401, "Sign in.", {"WWW-Authenticate": 'Basic realm="Scentry"'})
 
     return require_user
@@ -689,9 +767,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if passwords.stored(session) is None:
                 raise RuntimeError("Set SCENTRY_ADMIN_PASSWORD (or choose another "
                                    "SCENTRY_AUTH_MODE).")  # fmt: skip
+    # Proxies trusted by a range: anything else in it can sign itself in too.
+    wide = [str(n) for n in trusted_networks(settings.trusted_proxies)
+            if settings.auth_mode == "proxy" and n.num_addresses > 1]  # fmt: skip
+
+    @contextlib.asynccontextmanager
+    async def started(_: FastAPI):
+        if wide:  # not sooner: the log isn't kept yet when the app is made
+            log.warning("SCENTRY_TRUSTED_PROXIES trusts every address in %s: whatever "
+                        "connects from one is signed in as whoever it says. Name your "
+                        "proxy's own address instead.", ", ".join(wide))  # fmt: skip
+        yield
 
     app = FastAPI(title="Scentry", version=__version__, docs_url=None, redoc_url=None,
-                  openapi_url=None)  # fmt: skip
+                  openapi_url=None, lifespan=started)  # fmt: skip
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     templates = Jinja2Templates(directory=HERE / "templates")
     templates.env.globals.update(version=__version__, reasons=SUPPRESSION_REASONS,
@@ -735,6 +824,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # same-origin, not no-referrer: with no-referrer browsers send "Origin: null" on
         # the portal's own forms. Links to other sites still carry no referrer.
         response.headers["Referrer-Policy"] = "same-origin"
+        # Pages show findings with their code: no browser or proxy keeps a copy.
+        if not request.url.path.startswith("/static/"):
+            response.headers["Cache-Control"] = "no-store"
         return response
 
     def services(session: Session, now: datetime.datetime) -> dict:
@@ -775,10 +867,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             select(func.count(), func.max(Scan.not_before))
             .where(Scan.status == "queued", Scan.not_before > now)
         ).one()  # fmt: skip
-        chips = [("Home Assistant", *hass), ("Notifications", *mail), ("AI", *model)]
+        runner = session.get(RunnerState, 1)
+        runner_gone = (runner is None or runner.seen_at is None
+                       or now - runner.seen_at > worker.HEARTBEAT)  # fmt: skip
+        queue = collections.Counter(session.scalars(
+            select(Scan.status).where(Scan.status.in_(worker.ACTIVE))))  # fmt: skip
+        if runner_gone:
+            scans = ("bad", "not running")
+        else:
+            scans = ("ok", "scanning" if queue["running"] else "ready")
+        chips = [("Runner", *scans), ("Home Assistant", *hass), ("Notifications", *mail),
+                 ("AI", *model)]  # fmt: skip
         if waiting[0]:
             chips.append(("GitHub", "bad", "API limit used up"))
-        return {"sync": sync, "notifier": notifier, "notifier_gone": notifier_gone,
+        return {"runner": runner, "runner_gone": runner_gone, "queue": queue,
+                "sync": sync, "notifier": notifier, "notifier_gone": notifier_gone,
                 "ai_models": ai_models, "ai_gone": ai_gone, "ai_limit": ai_limit,
                 "ai_off": session.scalars(select(AiState).where(
                     AiState.id > 1, ~AiState.configured, AiState.error.is_not(None))).all(),
@@ -794,6 +897,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         context.setdefault("tab", None)
         group_counts = {name: sum(counts.get(key, 0) for key, _ in g.lists)
                         for name, g in GROUPS.items()}  # fmt: skip
+        # Said on every page: they'd wait without a word.
+        context["stranded"] = state["queue"].total() if state["runner_gone"] else 0
+        context["runner_seen"] = state["runner"].seen_at if state["runner"] else None
         context.update(tab_counts=counts, tabs=TABS, groups=GROUPS, group_counts=group_counts,
                        group=GROUP_OF.get(context["tab"] or ""), trail=trail(context["tab"]),
                        system_alert=any(c[1] == "bad" for c in state["chips"]))  # fmt: skip
@@ -819,25 +925,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             elif kind == "bug":
                 bugs[target_id] += n
         rows = []
+        newest = history.newest(session, targets)
         for target in targets:
-            scans = target.scans  # newest first
-            installed = category(target) == "ha"
+            scans = newest[target.id]
             sev = open_by.get(target.id, {})
-            finished = next((s for s in scans if s.status in ("done", "failed")), None)
             rows.append({
                 "target": target,
                 "tab": category(target),
-                "busy": [s for s in scans if s.status in worker.ACTIVE],
-                "graded": _graded(scans, target.installed_version if installed else None),
-                "offered": (
-                    next((s for s in scans if s.ref == target.available_version), None)
-                    if installed and target.update_offered else None
-                ),
+                "busy": scans.busy,
+                "graded": scans.graded,
+                "offered": scans.offered,
                 "open": sum(sev.values()),
                 "sev": sev,
                 "bugs": bugs[target.id],
-                "finished": finished,
-                "failed": finished is not None and finished.status == "failed",
+                "finished": scans.finished,
+                "failed": scans.finished is not None and scans.finished.status == "failed",
             })  # fmt: skip
         return rows
 
@@ -986,6 +1088,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         """What each target's card says: a sentence or two and a few chips, from its open
         findings and Barkley's report and plain words for the scan its grade is from."""
         ids = [r["target"].id for r in rows]
+        # Barkley's report and words of the scans shown, all at once.
+        session.scalars(select(Scan).where(Scan.id.in_([r["graded"].id for r in rows
+                                                        if r["graded"]]))
+                        .options(undefer(Scan.report), undefer(Scan.plain))).all()  # fmt: skip
         open_by: dict[int, list[Finding]] = {}
         for f in session.scalars(select(Finding).where(Finding.status == "open",
                                                        Finding.target_id.in_(ids))):  # fmt: skip
@@ -1018,7 +1124,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return page(request, session, "system.html", tab="system", state=state,
                     sync_counts=hass_sync.installed_counts(session), now=now, user=user,
                     log_errors=logged[True], log_warnings=logged[False],
-                    log_days=settings.log_days, auth_mode=settings.auth_mode,
+                    log_days=settings.log_days, auth_mode=settings.auth_mode, wide=wide,
                     password=passwords.stored(session),
                     rules_off=session.scalar(select(func.count()).where(RuleSetting.off)),
                     rules_set=session.scalar(select(func.count()).where(
@@ -1050,8 +1156,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         Then the browser asks for the new one, here and wherever else it's signed in."""
         if settings.auth_mode != "basic":
             raise HTTPException(404)
-        if not admin.password_ok(current):
-            admin.limit.failed(request.client.host if request.client else "")
+        if not admin.check(request, current):
             problem = "That isn't the current password."
         elif new == current:
             problem = "That's the password already."
@@ -1098,12 +1203,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def request_sync(session: Session = session_dep, user: str = user_dep):
         hass_sync.status_row(session).requested_at = utcnow()
         session.commit()
+        note_change("%s asked for a Home Assistant sync.", user)
         return RedirectResponse("/system", 303)
 
     @app.post("/notify/test")
     def request_test(session: Session = session_dep, user: str = user_dep):
         notify.state_row(session).test_requested_at = utcnow()
         session.commit()
+        note_change("%s asked for a test notification.", user)
         return RedirectResponse("/system", 303)
 
     @app.post("/targets")
@@ -1143,6 +1250,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         session.add(target)
         session.commit()
         worker.enqueue(session, target, target.ref)
+        note_change("%s added %s (%s).", user, target.name, target.source)
         return RedirectResponse(f"/targets/{target.id}", 303)
 
     @app.get("/marketplace")
@@ -1168,8 +1276,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             t.source.lower(): t for t in session.scalars(select(Target).where(
                 Target.profile == "ha", func.lower(Target.source).in_(sources)))
         }  # fmt: skip
-        graded = {k: _graded(t.scans, None) for k, t in targets.items()}
-        busy = {k for k, t in targets.items() if any(s.status in worker.ACTIVE for s in t.scans)}
+        newest = history.newest(session, targets.values(), any_version=True)
+        graded = {k: newest[t.id].graded for k, t in targets.items()}
+        busy = {k for k, t in targets.items() if newest[t.id].busy}
         # The search itself is the query above (the whole catalog); this sorts what it found.
         table = view(request.query_params, items, anchor="catalog", default="stars",
                      default_desc=True, desc_first=("stars", "result"),
@@ -1198,6 +1307,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             session.add(target)
             session.commit()
         worker.enqueue(session, target, item.version)
+        note_change("%s asked for a scan of %s %s, from the Marketplace.", user, target.source,
+                    item.version or "")  # fmt: skip
         return RedirectResponse(f"/targets/{target.id}", 303)
 
     def download(body: str, media_type: str, name: str) -> Response:
@@ -1256,7 +1367,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         params = request.query_params
         pane = params.get("tab")
         now = utcnow()
-        live = progress(session, target.scans, now)
+        newest = history.newest(session, [target])[target.id]
+        recent = session.scalars(select(Scan).where(Scan.target_id == target.id)
+                                 .order_by(Scan.id.desc()).limit(SCANS_LISTED)).all()
+        live = progress(session, newest.busy, now)
         counts = dict(
             session.execute(
                 select(Finding.status, func.count())
@@ -1282,10 +1396,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 select(Finding).where(Finding.target_id == target.id,
                                       Finding.status == "open")).all()  # fmt: skip
             why = findings.issues(open_now)
-        graded = _graded(target.scans, target.installed_version
-                         if category(target) == "ha" else None)  # fmt: skip
-        shown = next((s for s in (graded, *target.scans)
-                      if s is not None and s.status == "done" and s.report), None)  # fmt: skip
+        graded, latest = newest.graded, newest.done
+        shown = graded if graded is not None and graded.report else session.scalar(
+            select(Scan).where(Scan.target_id == target.id, Scan.status == "done",
+                               Scan.report.is_not(None)).order_by(Scan.id.desc()).limit(1)
+        )  # fmt: skip
         app_info = app_parts(shown, target.name)
         # The page's tabs. Each shows one part, so none is buried under another's rows.
         panes = [p for p in PANES if p != "app" or app_info]
@@ -1293,7 +1408,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # Only the Findings tab shows what the models said about each finding.
         notes = (ai.notes_for(session, "finding", (f.id for f in found))
                  if pane == "findings" else {})  # fmt: skip
-        latest =next((s for s in target.scans if s.status == "done"), None)
         # The models' reviews of the scan the page is graded by: here, not only on its page.
         reviewed = graded or latest
         review = ai_answers(request, session, "scan", reviewed.id if reviewed else None, now)
@@ -1342,7 +1456,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                 "points": lambda i: i.deduction},
                          text=lambda i: [i.title, i.scanner, i.rule_id, i.severity,
                                          KIND_WORDS[i.kind], *i.also])  # fmt: skip
-        scans = view(params, target.scans[:50], prefix="scans_", anchor="scans",
+        scans = view(params, recent, prefix="scans_", anchor="scans",
                      default="id", default_desc=True, desc_first=("id", "score", "finished"),
                      sorts={"id": lambda s: s.id, "score": standing,
                             "version": lambda s: s.ref, "finished": lambda s: s.finished_at},
@@ -1355,8 +1469,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         unticked = [(k, v) for k, v in params.multi_items() if k not in ("select", "refresh")]
         look, asked = chosen_look(request, "findings")
         on_findings = pane == "findings"
-        plain_by = {s.id: barkley_report.words(s) for s in target.scans if s.plain}
-        said = {f.id: r for f in table.rows if on_findings and f.scanner == "barkley" and (
+        barkleys = [f for f in table.rows if on_findings and f.scanner == "barkley"]
+        plain_by = {s.id: barkley_report.words(s) for s in session.scalars(
+            select(Scan).where(Scan.id.in_({f.last_seen_scan_id for f in barkleys}))
+            .options(undefer(Scan.plain)))} if barkleys else {}  # fmt: skip
+        said = {f.id: r for f in barkleys if (
             r := barkley_report.rule_words(plain_by.get(f.last_seen_scan_id, {}), f.rule_id))}
         # The Overview shows the problems costing most; the rest a click away.
         problems = why_table.rows
@@ -1369,7 +1486,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     rule_groups=by_rule(table.rows) if on_findings and look == "rules" else [],
                     ai_said={i: a for i, ns in notes.items() if (a := ai.agreement(ns))},
                     reviewed=reviewed, review=review, suggested=suggested,
-                    reviews=reviews_of(session, target.scans[:50]),
+                    reviews=reviews_of(session, recent), recent=recent,
+                    scan_count=newest.count,
                     ai_auto_default=(st.auto_review if (st := session.get(AiState, 1)) else "off"),
                     app=app_info, app_scan=shown,
                     picking=status == "open", ticked=params.get("select") == "all",
@@ -1492,6 +1610,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         """Back to the tab the button was pressed on."""
         target = get_target(session, target_id)
         worker.enqueue(session, target, target.ref)
+        note_change("%s asked for a scan of %s.", user, target.name)
         return RedirectResponse(target_tab(target_id, back if back in PANES else ""), 303)
 
     @app.post("/targets/{target_id}/watch")
@@ -1504,6 +1623,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         target.watch_commits = on == "on"
         target.head_checked_at = None  # look straight away
         session.commit()
+        note_change("%s turned %s scanning %s on each new commit.", user, on, target.name)
         return RedirectResponse(target_tab(target_id, "settings", "commits", "#commits"), 303)
 
     @app.post("/targets/{target_id}/vendored")
@@ -1515,8 +1635,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if on not in ("on", "off") or target.profile != "owned":
             raise HTTPException(400)
         target.skip_vendored = on == "on"
-        findings.apply_vendored(session, target)
+        changed = findings.apply_vendored(session, target)
         session.commit()
+        note_change("%s turned %s skipping vendored code in %s; %s changed.", user, on,
+                    target.name, how_many(changed, "finding"))  # fmt: skip
         return RedirectResponse(target_tab(target_id, "settings", "vendored", "#vendored"), 303)
 
     @app.post("/targets/{target_id}/mine")
@@ -1528,6 +1650,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(400)
         target.mine = on == "on"
         session.commit()
+        note_change("%s listed %s as %s.", user, target.name,
+                    "their own code" if target.mine else "someone else's code")  # fmt: skip
         return RedirectResponse(target_tab(target_id, "settings", "listing", "#listing"), 303)
 
     @app.post("/targets/{target_id}/interval")
@@ -1538,6 +1662,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         target = get_target(session, target_id)
         target.interval_hours = interval(interval_hours)
         session.commit()
+        note_change("%s set rescans of %s to %s.", user, target.name, every(target.interval_hours))
         return RedirectResponse(target_tab(target_id, "settings", "rescans", "#rescans"), 303)
 
     @app.post("/targets/{target_id}/ai-review")
@@ -1550,6 +1675,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(400)
         target.ai_review, target.ai_models = models or None, send or None
         session.commit()
+        note_change("%s set the AI models for %s: reviews of new scans by %s, its findings sent "
+                    "to %s.", user, target.name, models or "the default",
+                    {"any": "any model", "local": "local ones only"}.get(send, "the default"))
         return RedirectResponse(target_tab(target_id, "settings", "ai-review", "#ai-review"), 303)
 
     @app.post("/targets/{target_id}/notify")
@@ -1581,14 +1709,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         target.notify_failures = choice(failures)
         target.notify_bugs = choice(bugs)
         session.commit()
+        own = {"Exposure from": exposure, "severity from": min_severity, "bugs": bugs,
+               "clean updates": clean_updates, "failed scans": failures}  # fmt: skip
+        note_change("%s set the notifications about %s: %s.", user, target.name,
+                    "none at all" if target.notify_muted else ", ".join(
+                        f"{k} {v}" for k, v in own.items() if v) or "the defaults")
         return RedirectResponse(target_tab(target_id, "settings", "notify", "#notify"), 303)
 
     @app.post("/targets/{target_id}/delete")
     def delete_target(target_id: int, session: Session = session_dep, user: str = user_dep):
         target = get_target(session, target_id)
         tab = category(target)
+        had = [how_many(session.scalar(select(func.count(row.id)).where(
+            row.target_id == target.id)) or 0, what)
+            for row, what in ((Scan, "scan"), (Finding, "finding"))]  # fmt: skip
+        gone = (target.name, target.source)
         session.delete(target)
         session.commit()
+        note_change("%s removed %s (%s), with its %s and %s.", user, *gone, *had)
         return RedirectResponse(f"/{tab}", 303)
 
     @app.get("/scans/{scan_id}")
@@ -1606,7 +1744,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         own = own_answers(session, "scan", scan, answers)
         busy = [answers.names[n.slot] for n in answers.busy] + own.busy(answers)
         asking = bool(busy)
-        later =session.scalars(select(Scan).where(Scan.recheck_of == scan.id)
+        later = session.scalars(select(Scan).where(Scan.recheck_of == scan.id)
                                 .order_by(Scan.id)).all()  # fmt: skip
         order = ("error", "skipped", "timeout", "ok", "not_applicable")
         runs = view(request.query_params, scan.scanner_runs or [], anchor="scanners",
@@ -1636,6 +1774,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(404)
         scan.advisories_next_at = utcnow()
         session.commit()
+        note_change("%s asked for the advisories of scan %d (%s) to be checked again.", user,
+                    scan_id, scan.target.name)  # fmt: skip
         return RedirectResponse(f"/scans/{scan_id}", 303)
 
     def ask(request: Request, session: Session, kind: str, subject_id: int, target_id: int,
@@ -1658,6 +1798,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(409, "That model isn't set up.")
         for n in chosen:
             ai.request(session, kind, subject_id, target_id, user, n, prompt.id if prompt else 0)
+        note_change("%s asked model %s %s %s %d (%s).", user, ", ".join(map(str, chosen)),
+                    f"\"{prompt.name}\" about" if prompt else
+                    "to explain" if kind == "finding" else "to review",
+                    kind, subject_id, target.name)  # fmt: skip
         path, _, anchor = back.partition("#")
         if len(chosen) == 1 and len(models) > 1 and prompt is None:
             path += f"?ai={chosen[0]}"
@@ -1726,6 +1870,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(404)
         suggest.dismiss(session, finding.target_id, user, finding_id=finding.id)
         session.commit()
+        note_change("%s turned down the suggestion to suppress finding %d (%s).", user,
+                    finding.id, finding.target.name)  # fmt: skip
         return RedirectResponse(f"/findings/{finding.id}#explain", 303)
 
     @app.post("/targets/{target_id}/suggestions/dismiss")
@@ -1737,6 +1883,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         target = get_target(session, target_id)
         suggest.dismiss(session, target.id, user, scanner=scanner[:50], rule_id=rule[:300])
         session.commit()
+        note_change("%s turned down the suggestion to suppress %s %s in %s.", user, scanner, rule,
+                    target.name)  # fmt: skip
         return RedirectResponse(f"/targets/{target.id}#suggested", 303)
 
     @app.post("/findings/{finding_id}/suppress")
@@ -1758,6 +1906,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         chosen = [finding, *(_alike(session, finding) if same_rule else [])]
         suppress_findings([(f, note) for f in chosen], reason, days, user)
         session.commit()
+        note_suppressed(chosen, finding.target, reason, days, user)
         return RedirectResponse(target_tab(finding.target_id, "findings"), 303)
 
     def _alike(session: Session, finding: Finding) -> list[Finding]:
@@ -1818,6 +1967,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return response
         suppress_findings([(f, own.get(f.id) or note) for f in found], reason, days, user)
         session.commit()
+        note_suppressed(found, target, reason, days, user)
         return RedirectResponse(target_tab(target.id, "findings"), 303)
 
     @app.post("/findings/{finding_id}/reopen")
@@ -1829,6 +1979,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         finding.status, finding.suppressed_until, finding.fixed_at = "open", None, None
         finding.rule_suppression_id = None
         session.commit()
+        note_change("%s opened finding %d (%s) again.", user, finding.id, finding.target.name)
         return RedirectResponse(f"/findings/{finding.id}", 303)
 
     # --- a rule's setting, for every repository ---------------------------------------
@@ -2061,9 +2212,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                until=suppression_until(days))  # fmt: skip
         session.add(rule)
         session.flush()
-        for f in _rule_matches(session, finding, tidy or ""):
+        matched = _rule_matches(session, finding, tidy or "")
+        for f in matched:
             findings.suppress_by_rule(f, rule)
         session.commit()
+        note_change("%s suppressed %s %s in %s of %s as %s, %s; %s changed.", user, rule.scanner,
+                    rule.rule_id, rule.pattern, finding.target.name, reason, for_days(days),
+                    how_many(len(matched), "finding"))  # fmt: skip
         return RedirectResponse(f"/targets/{finding.target_id}?{RULES_TAB}", 303)
 
     @app.post("/rule-suppressions/{rule_id}/remove")
@@ -2076,6 +2231,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if rule is None:
             raise HTTPException(404)
         target_id = rule.target_id
+        was = (rule.scanner, rule.rule_id, rule.pattern, get_target(session, target_id).name)
         held = session.scalars(select(Finding).where(Finding.rule_suppression_id == rule.id)).all()
         session.delete(rule)
         session.flush()
@@ -2086,6 +2242,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             elif not standing.suppress(f.target, f):
                 findings.reopen(f)
         session.commit()
+        note_change("%s stopped suppressing %s %s in %s of %s; %s opened again.", user, *was,
+                    how_many(sum(f.status == "open" for f in held), "finding"))  # fmt: skip
         return RedirectResponse(f"/targets/{target_id}?{RULES_TAB}", 303)
 
     admin_pages.add_pages(app, page, settings, session_dep, user_dep)

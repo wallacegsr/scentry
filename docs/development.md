@@ -69,7 +69,12 @@ is out of date. (`pip install -e ".[dev]"` works too, without the lock.)
 `src/scentry/migrations/versions/`. Read it before committing: it can't tell a renamed
 column from a dropped and added one. The tests fail while a model change has no
 migration; set `SCENTRY_TEST_POSTGRES` to an empty scratch database to run them on
-Postgres too, as CI does.
+Postgres too, as CI does. A service that starts to use another table or column needs the
+right to: add it to `RIGHTS` in [`accounts.py`](../src/scentry/accounts.py).
+
+**Changing the images or `compose.yaml`:** `docker/try_stack.sh` brings the stack up over
+the last release's and checks it, as CI does. It keeps clear of a stack already running on
+the same machine.
 
 **The screenshots** in [`images/`](images/) are of a local portal with made-up apps and
 repositories, scanned by the real Barkley, Semgrep and Bandit, taken with headless

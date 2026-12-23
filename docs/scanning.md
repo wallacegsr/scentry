@@ -4,6 +4,7 @@
 - [Turning a scanner off](#turning-a-scanner-off)
 - [Optional scanners](#optional-scanners)
 - [Newer versions of the scanners](#newer-versions-of-the-scanners)
+- [Dependencies of private code](#dependencies-of-private-code)
 - [Rules that hold everywhere](#rules-that-hold-everywhere)
 - [How a repository is graded](#how-a-repository-is-graded)
 - [Security, bugs and code quality](#security-bugs-and-code-quality)
@@ -41,8 +42,9 @@ rule turned off, say). Home Assistant apps are always scanned with Barkley, thei
 scanner.
 
 Think twice about Gitleaks: it also finds the secrets that are blanked in the other
-scanners' findings. With it off, a password Semgrep or Bandit flags is kept in the finding
-as it is, and goes to the AI's model with it.
+scanners' findings. With it off, only the ones a name gives away are (`password = "…"`,
+an `API_KEY`): any other a finding quotes is kept there as it is, and goes to the AI's
+model with it.
 
 `SCENTRY_DISABLED_SCANNERS` in the settings turns one off everywhere, apps included. The
 page shows that, and can't undo it. To quiet one noisy rule rather than a whole scanner,
@@ -98,7 +100,7 @@ What a scanner finds comes from its version, and for some from data fetched as i
 | Scanner | Its rules or data |
 |---|---|
 | Semgrep | Rules from semgrep.dev, for each scan |
-| OSV-Scanner, Barkley | Advisories from osv.dev, for each scan |
+| OSV-Scanner, Barkley | Advisories from osv.dev, for each scan (for a [private repository](#dependencies-of-private-code), OSV-Scanner's are up to a day old) |
 | Trivy | Its checks, downloaded again as they get old |
 | Gitleaks, zizmor, Bandit, Ruff, and Barkley's own checks | Part of the version |
 
@@ -115,6 +117,31 @@ reads what they say, and opens a pull request with their versions and hashes. Th
 run on it, and merging it builds the images. Then
 [pull them](install.md#upgrading). The week is for safety: a hijacked release is usually
 found and pulled by then.
+
+## Dependencies of private code
+
+To say whether a dependency has a known vulnerability, OSV-Scanner asks osv.dev about each
+one, by name and version. For a repository that is private, or that Scentry doesn't know to
+be public (your own Git server's, a local folder), that would tell osv.dev what your code
+is built with, internal packages' names included. So it downloads osv.dev's advisories
+instead and compares them on your server: whole files, one for each language the
+repository uses, once a day at most (225 MB for npm, 40 MB for Python, less for others).
+
+That leaves out one thing. For a manifest without a lockfile, such as a `requirements.txt`
+that names only what you use yourself, OSV-Scanner otherwise asks deps.dev what those
+packages need in turn. For private code it checks what the file names and no more: commit
+a lockfile to have the rest checked too.
+
+`SCENTRY_OSV_OFFLINE` changes whose dependencies are compared here: `private` (the
+default), `always`, or `never`.
+
+A private repository that holds a Home Assistant integration is also read by Barkley,
+which does ask PyPI and osv.dev about the packages the integration requires, and GitHub
+about Home Assistant's own. Turn Barkley off under **System › Scanners** if those are
+private too.
+
+When the advisories can't be had, from osv.dev or as a file, the scan is marked incomplete
+and nothing found before counts as fixed.
 
 ## Rules that hold everywhere
 
@@ -155,6 +182,10 @@ A finding its scanner rates **low confidence** (Semgrep, Bandit and zizmor rate 
 counts a step lower: a high one as a medium, for 3 points and no cap; a low one for
 nothing. A problem counts as the worst of its findings graded so, so one place the
 scanner is sure of counts in full. The target's page marks a problem counted lower.
+
+A package OpenSSF lists as **malicious** (an advisory named `MAL-…`) is critical. Those
+advisories carry no severity, but it's code written to harm whoever installs it. One that
+was open as something milder is announced again when it turns out to be malicious.
 
 A crate RustSec says is **unmaintained** is graded low. That's a notice, not a flaw:
 it won't get fixes, but nothing in it is known to be wrong. osv-scanner reports these

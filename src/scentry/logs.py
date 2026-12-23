@@ -25,6 +25,7 @@ import sys
 import threading
 import time
 from collections.abc import Iterable
+from urllib.parse import urlsplit
 
 from sqlalchemy import delete, func, insert, select
 from sqlalchemy.engine import make_url
@@ -32,7 +33,7 @@ from sqlalchemy.exc import ArgumentError
 from sqlalchemy.orm import Session
 
 from scentry import db
-from scentry.config import Settings
+from scentry.config import SECRETS, Settings
 from scentry.models import LogEntry, utcnow
 
 SERVICES = ("web", "runner", "hass-sync", "notify", "ai")
@@ -58,14 +59,23 @@ def wanted(record: logging.LogRecord) -> bool:
 def secrets_of(settings: Settings) -> list[str]:
     """The secret values this service was given (each service only gets its own), longest
     first, to blank wherever they turn up in a message."""
-    values = [settings.admin_password, settings.public_github_token, settings.hass_token,
-              settings.anthropic_api_key, settings.ai_api_key, *settings.git_tokens.values()]
-    with contextlib.suppress(ArgumentError):
-        values.append(make_url(settings.database_url).password or "")
-    for url in re.split(r"[\s,]+", settings.notify_urls):
-        # Apprise keeps its secrets in the URL's parts: tgram://<bot token>/<chat>,
-        # mailto://user:<password>@host, ntfy://<topic>...
-        values += [url, *re.split(r"[/:@?&=#]+", url.partition("://")[2])]
+    values: list[str] = []
+    for name in SECRETS:
+        value = getattr(settings, name)
+        if name == "database_url":
+            with contextlib.suppress(ArgumentError):
+                values.append(make_url(value).password or "")
+        elif name == "notify_urls":
+            for url in re.split(r"[\s,]+", value):
+                # Apprise keeps its secrets in the URL's parts: tgram://<bot token>/<chat>,
+                # mailto://user:<password>@host, ntfy://<topic>...
+                values += [url, *re.split(r"[/:@?&=#]+", url.partition("://")[2])]
+        else:
+            values += value.values() if isinstance(value, dict) else [value]
+    for url in (settings.hass_url, settings.ai_base_url, settings.ai_2_base_url,
+                settings.ai_3_base_url):  # fmt: skip
+        with contextlib.suppress(ValueError):  # http://user:<password>@host
+            values.append(urlsplit(url).password or "")
     return sorted({v for v in values if len(v) >= _MIN_SECRET}, key=len, reverse=True)
 
 
@@ -170,7 +180,9 @@ class DatabaseHandler(logging.Handler):
                 return
 
     def _write(self, batch: list[dict]) -> None:
-        self._database(lambda s: s.execute(insert(LogEntry), batch))
+        # Not asking for the new rows' ids, which takes the right to read the log: only the
+        # portal has that (accounts.py).
+        self._database(lambda s: s.execute(insert(LogEntry.__table__).inline(), batch))
 
     def _database(self, work) -> None:
         try:

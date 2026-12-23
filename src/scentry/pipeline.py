@@ -10,7 +10,7 @@ from sqlalchemy import or_, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from scentry import acquire, findings, leaks, proc, readings, scanner_state, updates
+from scentry import acquire, findings, masking, proc, readings, scanner_state, updates
 from scentry.config import Settings
 from scentry.models import Finding, Scan, Target, utcnow
 from scentry.scanners import ScanContext, Scanner, ScannerRun, execute, scanners_for
@@ -24,6 +24,7 @@ def run_scan(
 ) -> None:
     target = scan.target
     target_id, scan_id = target.id, scan.id
+    proc.empty(settings.work_dir)
     work = Path(tempfile.mkdtemp(prefix="scan-", dir=settings.work_dir))
     try:
         out_dir = work / "out"
@@ -42,6 +43,7 @@ def run_scan(
                 if got.private is not None:
                     target.private = got.private
                 ctx.shallow = got.shallow
+                ctx.private = target.private is not False  # not known: as if it were
                 if got.shallow:
                     log.info("scan %s: the latest commit only: %s", scan_id, got.shallow)
                 acquire.sanitize(ctx.tree, settings)
@@ -50,6 +52,8 @@ def run_scan(
                     continue  # nobody asked for it: not a line in every scan's list
                 log.info("scan %s: %s", scan_id, scanner.name)
                 runs.append(execute(scanner, ctx))
+                if proc.left_running:  # it may have tampered with the scan too
+                    raise RuntimeError(f"something {scanner.name} started couldn't be stopped")
         for run in runs:
             if run.state not in ("ok", "not_applicable") or run.extra.get("unfinished"):
                 log.warning("scan %s (%s): %s %s: %s", scan_id, target.name, run.name,
@@ -60,8 +64,14 @@ def run_scan(
         if retry_at is not None:
             raise _Deferred(retry_at)
 
-        leaks.scrub(runs, ctx.secrets)
-        ctx.secrets.clear()
+        if target.profile == "owned":  # a published app's code holds no secret of yours
+            mask = masking.Mask(ctx.secrets)
+            ctx.secrets.clear()
+            mask.findings(runs)
+            for run in runs:  # Barkley's, of an integration of your own
+                for part in ("report", "plain", "readings"):
+                    if run.extra.get(part) is not None:
+                        run.extra[part] = mask.report(run.extra[part])
         findings.reconcile(session, target, scan, runs)
         session.flush()
         scan.scanner_runs = [r.summary() for r in runs]

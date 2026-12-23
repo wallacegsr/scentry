@@ -12,21 +12,71 @@ found "running" at start-up is assumed to be this runner's own interrupted work.
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import logging
+import threading
 import time
+from collections.abc import Iterator
 
 from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
-from scentry import commits, db, logs, pipeline, proc, retention, scanner_state, updates
+from scentry import (
+    accounts,
+    commits,
+    db,
+    history,
+    logs,
+    pipeline,
+    proc,
+    retention,
+    scanner_state,
+    updates,
+)
 from scentry.config import Settings, get_settings
-from scentry.models import Scan, Target, utcnow
+from scentry.models import RunnerState, Scan, Target, utcnow
 from scentry.scanners import barkley
 
 log = logging.getLogger(__name__)
 PRUNE_SECONDS = 6 * 3600  # how often old scans are cleared out (retention.py)
-ACTIVE = ("queued", "running")
+ACTIVE = history.ACTIVE
+BEAT_SECONDS = 30  # how often the runner says it's up, also while a scan runs
+HEARTBEAT = datetime.timedelta(minutes=2)  # not heard of for this long: it isn't running
+
+
+def state_row(session: Session) -> RunnerState:
+    row = session.get(RunnerState, 1)
+    if row is None:
+        row = RunnerState(id=1)
+        session.add(row)
+        session.flush()
+    return row
+
+
+@contextlib.contextmanager
+def _alive() -> Iterator[None]:
+    """Keep telling the portal the runner is up, for as long as it is."""
+    stop = threading.Event()
+
+    def beat() -> None:
+        while True:
+            try:
+                with db.SessionLocal() as session:
+                    state_row(session).seen_at = utcnow()
+                    session.commit()
+            except Exception:
+                log.warning("couldn't tell the portal the runner is up", exc_info=True)
+            if stop.wait(BEAT_SECONDS):
+                return
+
+    thread = threading.Thread(target=beat, name="runner-alive", daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join()
 
 
 def enqueue(
@@ -79,16 +129,13 @@ def schedule_due(session: Session, now: datetime.datetime | None = None) -> int:
     """Queue every enabled target whose last scan is older than its interval."""
     now = now or utcnow()
     queued = 0
+    scanned = history.scanned_at(session)
     targets = session.scalars(select(Target).where(Target.enabled, Target.interval_hours > 0))
     for target in targets.all():
-        last = session.scalar(  # an advisory re-check fetched no code: not a scan of it
-            select(Scan).where(Scan.target_id == target.id, Scan.kind != "recheck")
-            .order_by(Scan.id.desc()).limit(1)
-        )  # fmt: skip
-        if last is not None:
-            if last.status in ACTIVE:
+        if target.id in scanned:
+            status, since = scanned[target.id]
+            if status in ACTIVE:
                 continue
-            since = last.finished_at or last.queued_at
             if since + datetime.timedelta(hours=target.interval_hours) > now:
                 continue
         enqueue(session, target, target.ref)
@@ -120,10 +167,16 @@ def rescan_for_new_checks(session: Session, settings: Settings) -> int:
 def main(settings: Settings | None = None) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     settings = settings or get_settings()
-    db.configure(settings.database_url)
+    engine = db.configure(settings.database_url, connections=accounts.RUNNER_CONNECTIONS)
     logs.install("runner", settings)
+    if engine.dialect.name == "postgresql" and accounts.of_the_owner(engine):
+        log.warning("the runner uses the account that owns the database: deploy the stack again "
+                    "with this version's compose.yaml, which gives each service its own")
     if not proc.keep_secrets_from_children():  # before any scanner runs
         log.warning("couldn't hide this process's environment from the scanners it runs")
+    if not proc.contain():
+        log.warning("a program a scanner leaves running can't be stopped here, and could see "
+                    "the next scan's code")  # fmt: skip
     with db.SessionLocal() as session:
         if n := requeue_interrupted(session):
             log.info("re-queued %s interrupted scan(s)", n)
@@ -140,14 +193,24 @@ def main(settings: Settings | None = None) -> None:
         except Exception:
             log.exception("couldn't compare Barkley's checks with the stored scans'")
             session.rollback()
+        state_row(session)  # made here: the thread that says it's up only updates it
+        session.commit()
         try:
             scanner_state.probe(session, settings)
         except Exception:
             log.exception("couldn't note the scanners' versions")
             session.rollback()
     log.info("runner ready")
+    with _alive():
+        _loop(settings)
+
+
+def _loop(settings: Settings) -> None:
     last_schedule = last_prune = 0.0
     while True:
+        if proc.left_running:
+            log.error("stopping: a new start leaves behind what couldn't be stopped")
+            raise SystemExit(1)
         with db.SessionLocal() as session:
             if time.monotonic() - last_schedule > 60:
                 schedule_due(session)
@@ -155,8 +218,10 @@ def main(settings: Settings | None = None) -> None:
             if settings.keep_days > 0 and time.monotonic() - last_prune > PRUNE_SECONDS:
                 last_prune = time.monotonic()
                 try:
-                    if n := retention.prune(session, settings.keep_days, utcnow()):
-                        log.info("removed %s scan(s) older than %s days", n, settings.keep_days)
+                    scans, fixed = retention.prune(session, settings.keep_days, utcnow())
+                    if scans or fixed:
+                        log.info("removed %s scan(s) older than %s days, and %s finding(s) fixed "
+                                 "longer ago", scans, settings.keep_days, fixed)  # fmt: skip
                 except Exception:
                     log.exception("couldn't clear out old scans")
                     session.rollback()

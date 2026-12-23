@@ -99,9 +99,9 @@ class Fetched(NamedTuple):
     # Why only the latest commit was fetched, when it was: "the repository is 533 MB on
     # GitHub with its history, more than 200 MB". None: the whole history, or a folder.
     shallow: str | None = None
-    # Whether GitHub keeps it private (it doesn't show it to anyone without access): the
-    # AI's models it may go to follow this unless the target says otherwise. None: not
-    # on GitHub, or GitHub didn't say.
+    # Whether it's private, as the site it's on says: the AI's models it may go to follow
+    # this unless the target says otherwise. None: a folder, another Git server (one on
+    # your network shows its repositories to whoever is on it), or nobody said.
     private: bool | None = None
 
 
@@ -122,6 +122,8 @@ def acquire(source: str, ref: str | None, dest: Path, settings: Settings) -> Fet
         return Fetched(_head(dest))
     limit = settings.full_clone_max_mb
     size, private = github_repo(source, settings)
+    if private is None:
+        private = is_private(source, settings)
     if size is not None and size > limit:
         return _clone_latest(source, ref, dest, settings,
                              f"the repository is {size} MB on GitHub with its history, "
@@ -215,6 +217,33 @@ def github_repo(source: str, settings: Settings) -> GitHubRepo:
         size = None
     return GitHubRepo(size // 1024 if size is not None else None,  # it counts in KB
                       private if isinstance(private, bool) else None)
+
+
+# Sites anyone can read a public repository on.
+PUBLIC_HOSTS = frozenset({"github.com", "gitlab.com", "codeberg.org", "bitbucket.org",
+                          "git.sr.ht"})  # fmt: skip
+
+
+def is_private(source: str, settings: Settings) -> bool | None:
+    """Whether a repository that clones is private, by the site it's on. Without a token
+    for that site, what clones is what anyone gets. With one, the site is asked for it as
+    anyone, without the token. None for any other server, or no clear answer."""
+    host = (urlsplit(source).hostname or "").lower()
+    if host not in PUBLIC_HOSTS:
+        return None
+    if not auth_env(source, settings.git_tokens):
+        return False
+    url = f"{source.rstrip('/').removesuffix('.git')}.git/info/refs?service=git-upload-pack"
+    if host == "git.sr.ht":
+        url = url.replace(".git/info/", "/info/")  # its repositories have no .git
+    req = urllib.request.Request(url, headers={"User-Agent": "git/2 (scentry)"})  # noqa: S310
+    try:
+        with urllib.request.urlopen(req, timeout=20) as res:  # noqa: S310 - https, a known host
+            return False if res.status == 200 else None
+    except urllib.error.HTTPError as e:
+        return True if e.code in (401, 403, 404) else None
+    except (OSError, ValueError, http.client.HTTPException):
+        return None
 
 
 def github_size_mb(source: str, settings: Settings) -> int | None:

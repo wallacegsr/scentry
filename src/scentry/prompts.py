@@ -140,7 +140,9 @@ some files, the person suppresses it in Scentry with a reason, and suppressed fi
 don't count toward the score. When you suggest that, name the rule and the files, as a \
 path pattern such as docs/blog/** .""",
             needs=("overview:", "priorities:", "noise:", "advice:")),
-    Builtin("note.blanked", NOTES, "Blanked secrets", "When Gitleaks found a secret.",
+    Builtin("note.blanked", NOTES, "Blanked secrets",
+            "When a secret in the code was blanked: one Gitleaks found, or a password, a "
+            "token or a key told by its name.",
             "A secret's value is never shown: its evidence is the line it is on, with "
             "the value replaced by a note such as [secret: 40 hex digits], its length "
             "and the kind of characters in it, and \"looks like a placeholder\" when "

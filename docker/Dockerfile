@@ -62,7 +62,11 @@ FROM python:3.13-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefee
 RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/* \
     && rm -rf /usr/local/bin/pip* /usr/local/lib/python3.13/site-packages/pip \
       /usr/local/lib/python3.13/site-packages/pip-*.dist-info \
-      /usr/local/lib/python3.13/ensurepip/_bundled
+      /usr/local/lib/python3.13/ensurepip/_bundled \
+    && install -d -m 0700 -o 10001 -g 10001 /account /accounts/web /accounts/runner \
+      /accounts/hass-sync /accounts/notify /accounts/ai
+# /account(s): where the volumes with each service's database address go (accounts.py). A
+# new volume takes its folder's owner.
 COPY --from=app /opt/scentry /opt/scentry
 ENV PATH=/opt/scentry/bin:$PATH \
     PYTHONDONTWRITEBYTECODE=1 \
@@ -147,15 +151,17 @@ RUN apt-get update && apt-get upgrade -y \
     && rm -rf /usr/local/bin/pip* /usr/local/lib/python3.13/site-packages/pip \
       /usr/local/lib/python3.13/site-packages/pip-*.dist-info \
       /usr/local/lib/python3.13/ensurepip/_bundled \
-    && install -d -o 10001 -g 10001 /cache /work
+    && install -d -o 10001 -g 10001 /cache /work \
+    && install -d -m 0700 -o 10001 -g 10001 /account
 COPY --from=tools /usr/local/bin/uv /usr/local/bin/osv-scanner /usr/local/bin/trivy /usr/local/bin/
 COPY --from=python314 /out/ /usr/local/
 COPY --from=gitleaks /out/gitleaks /usr/local/bin/
 COPY --from=tools /opt/tools /opt/tools
 COPY --from=app /opt/scentry /opt/scentry
-# HOME and every tool cache live on the /cache volume; the root filesystem is read-only.
+# Every tool cache lives on the /cache volume; the root filesystem is read-only. No home
+# folder is kept there: what a scanner puts in one could run with the next (proc.contain).
 ENV PATH=/opt/scentry/bin:/opt/tools/bin:$PATH \
-    HOME=/cache \
+    HOME=/tmp \
     XDG_CACHE_HOME=/cache \
     SCENTRY_WORK_DIR=/work \
     SCENTRY_BARKLEY_STORE=/cache/barkley/scans.db \

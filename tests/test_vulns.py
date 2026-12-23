@@ -2,14 +2,21 @@
 
 from __future__ import annotations
 
+import json
+import os
+import time
+from pathlib import Path
+
 import pytest
 from sqlalchemy import select
 
 from scentry import db, findings, notify, pipeline, sarif, worker
 from scentry.config import Settings
-from scentry.models import Finding, Target
+from scentry.models import Finding, RuleSetting, Target
+from scentry.proc import Result
 from scentry.scanners.barkley import findings_of
-from scentry.scanners.base import RawFinding, Scanner, ScannerRun
+from scentry.scanners.base import RawFinding, ScanContext, Scanner, ScannerRun
+from scentry.scanners.tools import OsvScanner
 
 
 @pytest.fixture
@@ -102,12 +109,6 @@ def test_osv_sarif_paths_aliases_and_repeats(tmp_path):
 
 
 def test_osv_findings_keep_their_fingerprint_from_scan_to_scan(tmp_path, settings, monkeypatch):
-    import json
-
-    from scentry.proc import Result
-    from scentry.scanners.base import ScanContext
-    from scentry.scanners.tools import OsvScanner
-
     def fake_run(cmd, cwd, **kw):
         doc = osv_sarif(cwd, ("paramiko", ("CVE-2023-48795", "GHSA-45x7-px36-x8w8"), "5.9"))
         for r in doc["runs"][0]["results"]:  # computed from the absolute path, as osv does
@@ -125,6 +126,102 @@ def test_osv_findings_keep_their_fingerprint_from_scan_to_scan(tmp_path, setting
         run = OsvScanner().run(ScanContext(settings, "owned", "x", None, tmp_path, tree))
         prints |= {findings.fingerprint(f) for f in run.findings}
     assert len(prints) == 1
+
+
+class FakeOsv:
+    """osv-scanner's flags, report, and what it says when it has no advisories."""
+
+    LOST = ("Error during extraction: (extracting as vulnmatch/osvlocal) could not load db for "
+            "{} ecosystem: unable to fetch OSV database: {}\n")  # fmt: skip
+
+    def __init__(self, cache, languages=("npm",), host=None):
+        self.cache, self.languages, self.host, self.calls = cache, languages, host, []
+
+    def __call__(self, cmd, cwd, **kw):
+        flags = [a for a in cmd if "offline" in a]
+        self.calls.append((cmd[cmd.index("--format") + 1], *flags))
+        said = ""
+        for language in self.languages if "--offline" in flags else ():
+            file = self.cache / "osv-scalibr" / language / "all.zip"
+            why = None if file.exists() else "no offline version of the OSV database is available"
+            if "--download-offline-databases" in flags:
+                why = (self.host or {}).get(language)
+                if why is None:
+                    file.parent.mkdir(parents=True, exist_ok=True)
+                    file.write_bytes(b"zip")
+            if why:
+                said += self.LOST.format(language, why)
+        doc = osv_sarif(cwd, ("paramiko", ("CVE-2023-48795",), "5.9"))
+        Path(cmd[cmd.index("--output") + 1]).write_text(json.dumps(doc), "utf-8")
+        return Result(1, "", said)
+
+
+@pytest.fixture
+def compared(tmp_path, settings, monkeypatch):
+    """Scans a repository with a stand-in for osv-scanner; what it was asked."""
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    (tmp_path / "tree").mkdir()
+
+    def scan(private=True, osv_offline="private", **fake):
+        run = FakeOsv(tmp_path / "cache", **fake)
+        monkeypatch.setattr("scentry.scanners.base.proc.run", run)
+        ctx = ScanContext(settings.model_copy(update={"osv_offline": osv_offline}), "owned",
+                          "x", None, tmp_path, tmp_path / "tree", private=private)  # fmt: skip
+        return OsvScanner().run(ctx), run.calls
+
+    return scan
+
+
+HERE, GET = "--offline", "--download-offline-databases"
+
+
+def test_a_private_repositorys_packages_are_compared_here(compared, tmp_path):
+    run, calls = compared()
+    # Tried with what is here, then with the language's advisories downloaded, once.
+    assert calls == [("sarif", HERE), ("sarif", HERE, GET), ("json", HERE)]
+    assert run.state == "ok" and run.findings and "no package name" in run.detail
+    assert compared()[1] == [("sarif", HERE), ("json", HERE)]  # it's kept
+    assert compared(languages=("npm", "Go"))[1][1] == ("sarif", HERE, GET)  # another language
+    file = tmp_path / "cache/osv-scalibr/npm/all.zip"
+    a_day_ago = time.time() - 90000
+    os.utime(file, (a_day_ago, a_day_ago))
+    assert compared()[1][1] == ("sarif", HERE, GET)  # and renewed
+    assert file.stat().st_mtime > a_day_ago
+
+
+def test_which_repositories_osv_dev_is_asked_about(compared):
+    asked = [("sarif",), ("json",)]
+    run, calls = compared(private=False)
+    assert calls == asked and run.state == "ok" and not run.detail
+    assert compared(private=True, osv_offline="never")[1] == asked
+    assert HERE in compared(private=False, osv_offline="always")[1][0]
+
+
+def test_without_a_cache_folder_advisories_are_downloaded_each_time(compared, monkeypatch):
+    monkeypatch.delenv("XDG_CACHE_HOME")
+    assert compared()[1] == [("sarif", HERE, GET), ("json", HERE)]
+
+
+def test_no_advisories_is_not_no_vulnerabilities(compared, settings, tmp_path, monkeypatch):
+    """osv-scanner writes its report all the same: read as it is, everything found before
+    would be marked fixed."""
+    run, _ = compared(languages=("PyPI", "npm"), host={"npm": "db host returned 503 Unavailable"})
+    assert run.state == "error" and not run.findings
+    assert run.detail == ("it couldn't get the advisories. npm: unable to fetch OSV database: "
+                          "db host returned 503 Unavailable")  # fmt: skip
+    # A language osv.dev has no advisories for: nothing is missed.
+    run, _ = compared(languages=("PyPI", "ConanCenter"),
+                 host={"ConanCenter": "db host returned 404 Not Found"})  # fmt: skip
+    assert run.state == "ok" and run.findings
+
+    def unreachable(cmd, cwd, **kw):
+        FakeOsv(tmp_path)(cmd, cwd)
+        return Result(127, "", "Scanned 1 file\nError during extraction: (extracting as "
+                               "vulnmatch/osvdev) Post \"https://api.osv.dev\": timeout\n")
+
+    monkeypatch.setattr("scentry.scanners.base.proc.run", unreachable)
+    run = OsvScanner().run(ScanContext(settings, "owned", "x", None, tmp_path, tmp_path / "tree"))
+    assert run.state == "error" and "asking osv.dev: Post" in run.detail
 
 
 def test_barkley_dependency_findings_carry_their_advisories():
@@ -410,3 +507,47 @@ def test_target_page_says_which_finding_it_repeats(tmp_path):
     exported = client.get(f"/targets/{tid}/export.json", auth=("admin", "pw")).json()
     same = {f["rule_id"]: f["same_as"] for f in exported["target"]["findings"]}
     assert same == {"CVE-2025-66471": None, "dep-vuln": held_id}
+
+
+def test_a_malicious_package_is_critical(session, settings, target, tmp_path):
+    """OpenSSF's reports of malicious packages (MAL-) have no severity, so osv-scanner's
+    SARIF calls one a "warning": medium, 3 points, an A, and no notification."""
+    tree = tmp_path / "t"
+    tree.mkdir()
+    doc = osv_sarif(tree, ("evil-pkg", ("MAL-2025-1234",), None))
+    del doc["runs"][0]["tool"]["driver"]["rules"][0]["properties"]
+    raw = sarif.parse(doc, "osv-scanner", tree)
+    assert sarif.malicious(raw[0].vulns) and raw[0].severity == "medium"  # as reported
+    first = scan(session, settings, target, Fixed("osv-scanner", raw))
+    f = session.scalar(select(Finding))
+    assert (f.severity, f.reported_severity) == ("critical", "critical")
+    assert (first.score, first.verdict) == (69, "D")
+    assert "1 critical" in notify.evaluate(session, first, settings).text
+
+    # Whichever id names the finding, and whoever reports it.
+    assert sarif.malicious(sarif.vulns(["GHSA-9x64-5r7x-2q53", "mal-2025-20690"]))
+    (dep,) = findings_of({"findings": [barkley_dep("evil", ("MAL-2024-1",))]})
+    assert sarif.malicious(dep.vulns)
+    assert not sarif.malicious(sarif.vulns(["CVE-2025-66471"])) and not sarif.malicious(None)
+
+
+def test_a_package_found_out_later_is_announced_once(session, settings, target):
+    """One that was open as a plain vulnerability, or as "medium" from before Scentry
+    knew better, is news when it turns out malicious."""
+    before, after = osv("pkg", "GHSA-9x64-5r7x-2q53", severity="medium"), osv(
+        "pkg", "GHSA-9x64-5r7x-2q53", "MAL-2025-20690", severity="medium")  # fmt: skip
+    one = scan(session, settings, target, Fixed("osv-scanner", [before]))
+    assert notify.evaluate(session, one, settings) is None
+    two = scan(session, settings, target, Fixed("osv-scanner", [after]))
+    assert "1 critical" in notify.evaluate(session, two, settings).text
+    three = scan(session, settings, target, Fixed("osv-scanner", [after]))
+    assert notify.evaluate(session, three, settings) is None  # still there: said already
+
+    # A rule's own setting still has the last word.
+    session.add(RuleSetting(scanner="osv-scanner", rule_id="GHSA-9x64-5r7x-2q53",
+                            severity="low", note="a test package of ours",
+                            changed_by="admin"))  # fmt: skip
+    session.commit()
+    scan(session, settings, target, Fixed("osv-scanner", [after]))
+    f = session.scalar(select(Finding))
+    assert (f.severity, f.reported_severity) == ("low", "critical")

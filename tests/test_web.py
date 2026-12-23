@@ -1,5 +1,11 @@
 from __future__ import annotations
 
+import collections
+import logging
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
@@ -51,6 +57,62 @@ def test_sign_in_limit_window():
     assert limit.wait("a", now=100.0 + limit.WINDOW) == 0  # the first has aged out
 
 
+def test_wrong_passwords_sent_together_are_limited_too(client, monkeypatch, caplog):
+    """Checking one takes a while: the rest mustn't get in before it's counted."""
+    checked = []
+
+    def slow(self, password):
+        checked.append(password)
+        time.sleep(0.01)
+        return password == "pw"
+
+    monkeypatch.setattr("scentry.web.app.Admin.password_ok", slow)
+
+    def ask(password, times):
+        with ThreadPoolExecutor(times) as pool:
+            return collections.Counter(pool.map(
+                lambda _: client.get("/system", auth=("admin", password)).status_code,
+                range(times)))  # fmt: skip
+
+    # The right one is never held up for good, however many come at once.
+    assert ask("pw", 3 * SignInLimit.LIMIT) == {200: 3 * SignInLimit.LIMIT}
+    checked.clear()
+    assert ask("guess", 3 * SignInLimit.LIMIT) == {401: SignInLimit.LIMIT,
+                                                   429: 2 * SignInLimit.LIMIT}  # fmt: skip
+    assert len(checked) == SignInLimit.LIMIT
+    said = [r.getMessage() for r in caplog.records if r.name == "scentry.web.app"]
+    assert said.count("Sign-in refused: wrong user name or password, from testclient.") == 20
+    assert sum("refused for a while" in m for m in said) == 1
+    assert not any("guess" in m for m in said)
+
+
+def test_a_check_that_fails_gives_its_try_back():
+    limit = SignInLimit()
+    for _ in range(3 * limit.LIMIT):  # a database that's away, say
+        with pytest.raises(OSError), limit.checking("a") as wait:
+            assert wait == 0
+            raise OSError
+    assert limit.wait("a") == 0 and not limit._checking
+    waiting = [limit.checking("a") for _ in range(limit.LIMIT)]
+    for c in waiting:
+        c.__enter__()
+    let_in = []
+    late = threading.Thread(target=lambda: let_in.append(limit.checking("a").__enter__()))
+    late.start()
+    late.join(0.1)
+    assert late.is_alive() and not let_in  # as many as it has tries left are being checked
+    waiting[0].__exit__(None, None, None)
+    late.join(5)
+    assert let_in == [0]
+
+
+def test_pages_are_not_kept_by_the_browser(client):
+    for path in ("/", "/log", "/export.json", "/nowhere"):
+        assert client.get(path, auth=AUTH).headers["cache-control"] == "no-store", path
+    assert client.get("/").headers["cache-control"] == "no-store"  # the refusal
+    assert "no-store" not in client.get("/static/style.css").headers.get("cache-control", "")
+
+
 def test_refuses_to_start_without_a_password(tmp_path):
     with pytest.raises(RuntimeError):
         create_app(Settings(_env_file=None, database_url=f"sqlite:///{tmp_path / 'x.db'}"))
@@ -59,6 +121,38 @@ def test_refuses_to_start_without_a_password(tmp_path):
 def test_proxy_mode_trusts_only_the_proxy(tmp_path):
     untrusted = make(tmp_path, auth_mode="proxy", trusted_proxies=["10.0.0.0/8"])
     assert untrusted.get("/", headers={"Remote-User": "eve"}).status_code == 403
+
+
+def through(tmp_path, trusted, peer="172.18.0.5"):
+    settings = Settings(_env_file=None, database_url=f"sqlite:///{tmp_path / 'web.db'}",
+                        auth_mode="proxy", trusted_proxies=trusted)  # fmt: skip
+    return TestClient(create_app(settings), client=(peer, 50000))
+
+
+def test_a_proxy_is_one_address(tmp_path, caplog):
+    with through(tmp_path, ["172.18.0.5"]) as client:
+        page = client.get("/system", headers={"Remote-User": "robin"})
+        assert page.status_code == 200 and "Signed in as robin" in page.text
+        assert "trusts every address" not in page.text + caplog.text
+        assert client.get("/system").status_code == 401  # the proxy named nobody
+        # The visitor's own header, passed on beside the proxy's: neither counts.
+        both = client.get("/system", headers=[("Remote-User", "admin"), ("Remote-User", "robin")])
+        assert both.status_code == 400
+    neighbour = through(tmp_path, ["172.18.0.5"], "172.18.0.9")
+    for _ in range(3):
+        assert neighbour.get("/", headers={"Remote-User": "admin"}).status_code == 403
+    refused = [r for r in caplog.records if "SCENTRY_TRUSTED_PROXIES" in r.getMessage()]
+    assert len(refused) == 1 and "172.18.0.9 isn't one of" in refused[0].getMessage()
+
+
+def test_a_whole_network_of_proxies_is_warned_about(tmp_path, caplog):
+    with caplog.at_level(logging.WARNING), through(tmp_path, ["10.1.1.1/32",
+                                                              "172.18.0.0/16"]) as client:
+        assert "trusts every address in 172.18.0.0/16:" in caplog.text
+        assert "trusts every address in 172.18.0.0/16:" in client.get(
+            "/system", headers={"Remote-User": "robin"}).text
+    with pytest.raises(RuntimeError, match="'proxy.lan' isn't an address"):
+        through(tmp_path, ["proxy.lan"])
 
 
 def test_add_target_queues_a_scan_and_escapes_untrusted_text(client):
@@ -262,10 +356,56 @@ def test_notifier_status_and_test_button(client):
         s.commit()
     page = client.get("/system", auth=AUTH).text
     assert "2 services" in page and "a send failed" in page and "&lt;b&gt;bad" in page
-    assert "not running" not in page
+    assert "notify service not running" not in page
     assert "alert-dot" in page  # the System tab is flagged on every page
     assert client.post("/notify/test", auth=AUTH).status_code == 303
     assert "Test requested" in client.get("/system", auth=AUTH).text
+
+
+def test_a_stopped_runner_is_said(client):
+    """Scans would wait without a word."""
+    from scentry import worker
+
+    def said(url="/"):
+        return client.get(url, auth=AUTH).text
+
+    assert "Not heard of yet" in said("/system") and "alert-dot" in said()  # it never started
+    assert "The runner isn't running" not in said()  # nothing waits for it
+    client.post("/targets", auth=AUTH, data={"profile": "ha", "source": "a/b"})
+    for page in ("/", "/ha", "/targets/1", "/scans/1", "/log"):
+        assert "The runner isn't running,</strong> so 1 scan waits for it." in said(page), page
+    with db.SessionLocal() as s:
+        worker.state_row(s).seen_at = utcnow()
+        s.commit()
+    assert "The runner isn't running" not in said() and "alert-dot" not in said()
+    assert "0 scans running, 1 waiting" in said("/system")
+    with db.SessionLocal() as s:
+        worker.state_row(s).seen_at = utcnow() - 60 * worker.HEARTBEAT
+        s.commit()
+    assert "It was last heard of 2 hours ago." in said()
+    assert "Last heard of 2 hours ago." in said("/system")
+
+
+def test_the_runner_says_it_is_up_while_it_scans(client, monkeypatch):
+    from scentry import worker
+
+    monkeypatch.setattr(worker, "BEAT_SECONDS", 0.01)
+
+    def seen():
+        with db.SessionLocal() as s:
+            return worker.state_row(s).seen_at
+
+    with db.SessionLocal() as s:
+        worker.state_row(s)
+        s.commit()
+    with worker._alive():
+        while (first := seen()) is None:
+            time.sleep(0.01)
+        while seen() == first:
+            time.sleep(0.01)
+    last = seen()
+    time.sleep(0.05)
+    assert seen() == last  # and no longer than it is
 
 
 def test_notification_settings_per_target(client):

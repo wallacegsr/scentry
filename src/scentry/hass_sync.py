@@ -63,8 +63,9 @@ def status_row(session: Session) -> HassSync:
 def needs_scan(session: Session, target: Target, version: str, now: datetime.datetime) -> bool:
     """True when this version has no scan yet, or only failed ones that are worth another
     try. A scan already waiting or running counts as done."""
-    scans = session.scalars(
-        select(Scan).where(Scan.target_id == target.id, Scan.ref == version).order_by(Scan.id)
+    scans = session.execute(
+        select(Scan.status, Scan.rated.label("rated"), Scan.finished_at, Scan.queued_at)
+        .where(Scan.target_id == target.id, Scan.ref == version).order_by(Scan.id)
     ).all()
     if not scans:
         return True

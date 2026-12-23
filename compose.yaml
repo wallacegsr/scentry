@@ -8,37 +8,73 @@ x-hardening: &hardening
   read_only: true
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
+  pids_limit: 256  # each service also has a mem_limit, well above what it uses
 
 services:
   db:
+    <<: *hardening
     image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
-    restart: unless-stopped
+    user: "70:70"  # the image's postgres, from the start: no root to change user with
     environment:
       POSTGRES_DB: scentry
       POSTGRES_USER: scentry
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
     volumes: ["db:/var/lib/postgresql/data"]
-    networks: [backend]
+    tmpfs: ["/tmp", "/var/run/postgresql"]
+    mem_limit: 1g
+    networks: [backend, runner-db]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U scentry -d scentry"]
       interval: 10s
       timeout: 5s
       retries: 10
 
+  # Brings the database to this version's schema, and gives each service below an account
+  # of its own in it, which can do only what that service does: its address is left in a
+  # volume only that service has. The only one, besides db, with the owner's password. Then
+  # it sleeps, so that an auto-updater finds it running and updates it with the others.
+  db-setup:
+    <<: *hardening
+    image: ${SCENTRY_IMAGES:-ghcr.io/wallacegsr/scentry}-web:${SCENTRY_VERSION:-latest}
+    command: ["scentry", "db-setup"]
+    init: true
+    depends_on: { db: { condition: service_healthy } }
+    environment:
+      SCENTRY_DATABASE_URL: postgresql+psycopg://scentry:${POSTGRES_PASSWORD}@db/scentry
+    volumes:
+      - account-web:/accounts/web
+      - account-runner:/accounts/runner
+      - account-hass-sync:/accounts/hass-sync
+      - account-notify:/accounts/notify
+      - account-ai:/accounts/ai
+    tmpfs: ["/tmp"]
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/ready"]
+      interval: 5s
+      timeout: 5s
+      start_period: 120s
+      retries: 12
+    mem_limit: 512m
+    networks: [backend]
+
   # The portal. Holds the sign-in, never touches scanned code, has no tokens.
   web:
     <<: *hardening
     image: ${SCENTRY_IMAGES:-ghcr.io/wallacegsr/scentry}-web:${SCENTRY_VERSION:-latest}
-    depends_on: { db: { condition: service_healthy } }
+    depends_on: { db-setup: { condition: service_healthy } }
     environment:
-      SCENTRY_DATABASE_URL: postgresql+psycopg://scentry:${POSTGRES_PASSWORD}@db/scentry
+      SCENTRY_DATABASE_URL_FILE: /account/database_url  # its own account there
       SCENTRY_AUTH_MODE: ${SCENTRY_AUTH_MODE:-basic}
       SCENTRY_ADMIN_USER: ${SCENTRY_ADMIN_USER:-admin}
       SCENTRY_ADMIN_PASSWORD: ${SCENTRY_ADMIN_PASSWORD:-}
       SCENTRY_PROXY_USER_HEADER: ${SCENTRY_PROXY_USER_HEADER:-Remote-User}
       SCENTRY_TRUSTED_PROXIES: ${SCENTRY_TRUSTED_PROXIES:-}
       SCENTRY_LOG_DAYS: ${SCENTRY_LOG_DAYS:-14}  # it clears out the log's older messages
+      SCENTRY_LOG_CONSOLE_DETAILS: ${SCENTRY_LOG_CONSOLE_DETAILS:-false}
+      SCENTRY_SCANNER_CHECK_HOURS: ${SCENTRY_SCANNER_CHECK_HOURS:-24}  # shown on the Scanners page
+    volumes: ["account-web:/account:ro"]
     tmpfs: ["/tmp"]
+    mem_limit: 1g
     ports: ["${SCENTRY_BIND:-127.0.0.1}:${SCENTRY_PORT:-8080}:8080"]
     networks: [frontend, backend]
 
@@ -48,16 +84,22 @@ services:
   runner:
     <<: *hardening
     image: ${SCENTRY_IMAGES:-ghcr.io/wallacegsr/scentry}-runner:${SCENTRY_VERSION:-latest}
-    depends_on: { db: { condition: service_healthy }, egress: { condition: service_healthy } }
+    depends_on: { db-setup: { condition: service_healthy }, egress: { condition: service_healthy } }
     environment:
-      SCENTRY_DATABASE_URL: postgresql+psycopg://scentry:${POSTGRES_PASSWORD}@db/scentry
+      SCENTRY_DATABASE_URL_FILE: /account/database_url  # its own account there
       SCENTRY_GIT_TOKENS: ${SCENTRY_GIT_TOKENS:-}
       SCENTRY_PUBLIC_GITHUB_TOKEN: ${SCENTRY_PUBLIC_GITHUB_TOKEN:-}
       SCENTRY_DISABLED_SCANNERS: ${SCENTRY_DISABLED_SCANNERS:-}
       SCENTRY_SCANNER_CHECK_HOURS: ${SCENTRY_SCANNER_CHECK_HOURS:-24}
       SCENTRY_SEMGREP_CONFIG: ${SCENTRY_SEMGREP_CONFIG:-p/default}
+      SCENTRY_OSV_OFFLINE: ${SCENTRY_OSV_OFFLINE:-private}
       SCENTRY_HONOR_REPO_IGNORES: ${SCENTRY_HONOR_REPO_IGNORES:-false}
       SCENTRY_HA_NETWORK: ${SCENTRY_HA_NETWORK:-home}  # where HA runs, for Barkley's Exposure
+      SCENTRY_RECHECK_HOURS: ${SCENTRY_RECHECK_HOURS:-24}
+      SCENTRY_COMMIT_POLL_MINUTES: ${SCENTRY_COMMIT_POLL_MINUTES:-15}
+      SCENTRY_FULL_CLONE_MAX_MB: ${SCENTRY_FULL_CLONE_MAX_MB:-200}
+      SCENTRY_KEEP_DAYS: ${SCENTRY_KEEP_DAYS:-0}
+      SCENTRY_LOG_CONSOLE_DETAILS: ${SCENTRY_LOG_CONSOLE_DETAILS:-false}
     # Scanned code lives in memory only and can't be executed from there; so do the
     # scanners' temporary files (in each scan's folder under /work, not in the small
     # /tmp), and both go when the scan ends. tmpfs counts towards mem_limit, so keep the
@@ -65,11 +107,11 @@ services:
     tmpfs:
       - /tmp:size=256m
       - /work:size=${SCENTRY_WORK_SIZE:-1g},uid=10001,gid=10001,mode=0700
-    volumes: ["runner-cache:/cache"]
+    volumes: ["runner-cache:/cache", "account-runner:/account:ro"]
     mem_limit: ${SCENTRY_RUNNER_MEMORY:-4g}
     pids_limit: 512
     dns: ["${SCENTRY_EGRESS_IP:-172.30.255.2}"]
-    networks: [backend, egress]
+    networks: [runner-db, egress]  # not backend: it has no business with the portal
 
   egress:
     <<: *hardening
@@ -78,6 +120,7 @@ services:
       EXTRA_ALLOWED_DOMAINS: ${SCENTRY_EXTRA_ALLOWED_DOMAINS:-}
       EGRESS_IP: ${SCENTRY_EGRESS_IP:-172.30.255.2}
     tmpfs: ["/tmp:uid=65534,gid=65534", "/var/lib/nginx:uid=65534,gid=65534"]
+    mem_limit: 256m
     networks:
       egress: { ipv4_address: "${SCENTRY_EGRESS_IP:-172.30.255.2}" }
       outbound: {}
@@ -89,19 +132,22 @@ services:
     <<: *hardening
     image: ${SCENTRY_IMAGES:-ghcr.io/wallacegsr/scentry}-web:${SCENTRY_VERSION:-latest}
     command: ["scentry", "hass-sync"]
-    depends_on: { db: { condition: service_healthy } }
+    depends_on: { db-setup: { condition: service_healthy } }
     environment:
-      SCENTRY_DATABASE_URL: postgresql+psycopg://scentry:${POSTGRES_PASSWORD}@db/scentry
+      SCENTRY_DATABASE_URL_FILE: /account/database_url  # its own account there
       SCENTRY_HASS_URL: ${SCENTRY_HASS_URL:-}
       SCENTRY_HASS_TOKEN: ${SCENTRY_HASS_TOKEN:-}
       SCENTRY_HASS_VERIFY_TLS: ${SCENTRY_HASS_VERIFY_TLS:-true}
       SCENTRY_HASS_CA_FILE: ${SCENTRY_HASS_CA_FILE:-}
       SCENTRY_HASS_POLL_SECONDS: ${SCENTRY_HASS_POLL_SECONDS:-600}
       SCENTRY_HASS_SCAN_INTERVAL_HOURS: ${SCENTRY_HASS_SCAN_INTERVAL_HOURS:-168}
+      SCENTRY_LOG_CONSOLE_DETAILS: ${SCENTRY_LOG_CONSOLE_DETAILS:-false}
     # HA Container usually runs with network_mode: host; this name reaches it.
     extra_hosts: ["host.docker.internal:host-gateway"]
+    volumes: ["account-hass-sync:/account:ro"]
     tmpfs: ["/tmp"]
     healthcheck: { disable: true }   # no web server in this one
+    mem_limit: 512m
     networks: [backend, hass]
 
   # Sends a digest when a scan finds something worth a look, through Apprise (ntfy,
@@ -111,9 +157,9 @@ services:
     <<: *hardening
     image: ${SCENTRY_IMAGES:-ghcr.io/wallacegsr/scentry}-web:${SCENTRY_VERSION:-latest}
     command: ["scentry", "notify"]
-    depends_on: { db: { condition: service_healthy } }
+    depends_on: { db-setup: { condition: service_healthy } }
     environment:
-      SCENTRY_DATABASE_URL: postgresql+psycopg://scentry:${POSTGRES_PASSWORD}@db/scentry
+      SCENTRY_DATABASE_URL_FILE: /account/database_url  # its own account there
       SCENTRY_NOTIFY_URLS: ${SCENTRY_NOTIFY_URLS:-}
       SCENTRY_NOTIFY_EXPOSURE: ${SCENTRY_NOTIFY_EXPOSURE:-high}
       SCENTRY_NOTIFY_MIN_SEVERITY: ${SCENTRY_NOTIFY_MIN_SEVERITY:-high}
@@ -121,11 +167,15 @@ services:
       SCENTRY_NOTIFY_CLEAN_UPDATES: ${SCENTRY_NOTIFY_CLEAN_UPDATES:-false}
       SCENTRY_NOTIFY_FAILURES: ${SCENTRY_NOTIFY_FAILURES:-true}
       SCENTRY_NOTIFY_MAX_WAIT_MINUTES: ${SCENTRY_NOTIFY_MAX_WAIT_MINUTES:-15}
+      SCENTRY_NOTIFY_DETAIL: ${SCENTRY_NOTIFY_DETAIL:-full}
       SCENTRY_PUBLIC_URL: ${SCENTRY_PUBLIC_URL:-}
+      SCENTRY_LOG_CONSOLE_DETAILS: ${SCENTRY_LOG_CONSOLE_DETAILS:-false}
     # For a notification service on this host (ntfy, Gotify, a Home Assistant webhook).
     extra_hosts: ["host.docker.internal:host-gateway"]
+    volumes: ["account-notify:/account:ro"]
     tmpfs: ["/tmp"]
     healthcheck: { disable: true }
+    mem_limit: 512m
     networks: [backend, notify]
 
   # Optional AI explanations: a model explains a finding or reviews a scan when someone
@@ -136,9 +186,9 @@ services:
     <<: *hardening
     image: ${SCENTRY_IMAGES:-ghcr.io/wallacegsr/scentry}-web:${SCENTRY_VERSION:-latest}
     command: ["scentry", "ai"]
-    depends_on: { db: { condition: service_healthy } }
+    depends_on: { db-setup: { condition: service_healthy } }
     environment:
-      SCENTRY_DATABASE_URL: postgresql+psycopg://scentry:${POSTGRES_PASSWORD}@db/scentry
+      SCENTRY_DATABASE_URL_FILE: /account/database_url  # its own account there
       SCENTRY_AI_PROVIDER: ${SCENTRY_AI_PROVIDER:-anthropic}
       SCENTRY_ANTHROPIC_API_KEY: ${SCENTRY_ANTHROPIC_API_KEY:-}
       SCENTRY_AI_MODEL: ${SCENTRY_AI_MODEL:-}
@@ -160,10 +210,19 @@ services:
       SCENTRY_AI_3_DAILY_LIMIT: ${SCENTRY_AI_3_DAILY_LIMIT:-50}
       # Review each new scan unasked: off, all, or a model's number (a target can differ).
       SCENTRY_AI_AUTO_REVIEW: ${SCENTRY_AI_AUTO_REVIEW:-off}
+      # Where each model runs (empty: worked out from its address), and words never sent
+      # to one elsewhere.
+      SCENTRY_AI_LOCAL: ${SCENTRY_AI_LOCAL:-}
+      SCENTRY_AI_2_LOCAL: ${SCENTRY_AI_2_LOCAL:-}
+      SCENTRY_AI_3_LOCAL: ${SCENTRY_AI_3_LOCAL:-}
+      SCENTRY_AI_PRIVATE_WORDS: ${SCENTRY_AI_PRIVATE_WORDS:-}
+      SCENTRY_LOG_CONSOLE_DETAILS: ${SCENTRY_LOG_CONSOLE_DETAILS:-false}
     # For Ollama, llama.cpp (or another model server) on this host.
     extra_hosts: ["host.docker.internal:host-gateway"]
+    volumes: ["account-ai:/account:ro"]
     tmpfs: ["/tmp"]
     healthcheck: { disable: true }
+    mem_limit: 1g
     networks: [backend, ai]
 
 networks:
@@ -171,7 +230,8 @@ networks:
   ai: {}                        # the ai service's way to its model (Anthropic, Ollama...)
   hass: {}                      # hass-sync's way to Home Assistant on your network
   notify: {}                    # the notifier's way to your notification services
-  backend: { internal: true }   # web, runner, db: no route out
+  backend: { internal: true }   # the services and the database: no route out
+  runner-db: { internal: true } # runner <-> database only
   egress:                       # runner <-> gateway only
     internal: true
     ipam: { config: [{ subnet: "${SCENTRY_EGRESS_SUBNET:-172.30.255.0/28}" }] }
@@ -180,3 +240,10 @@ networks:
 volumes:
   db: {}
   runner-cache: {}
+  # Each service's own address of the database, with its password: made by db-setup, which
+  # makes a new one when one of these is gone.
+  account-web: {}
+  account-runner: {}
+  account-hass-sync: {}
+  account-notify: {}
+  account-ai: {}

@@ -30,8 +30,19 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from scentry import ai_providers, db, deps, findings, logs, privacy, prompts, readings, sarif
-from scentry.ai_providers import AiError, Provider, Retry
+from scentry import (
+    ai_providers,
+    db,
+    deps,
+    findings,
+    logs,
+    masking,
+    privacy,
+    prompts,
+    readings,
+    sarif,
+)
+from scentry.ai_providers import AiError, Elsewhere, Provider, Retry
 from scentry.config import Settings, get_settings
 from scentry.models import (
     SEVERITY_RANK,
@@ -212,14 +223,26 @@ def models(session: Session) -> list[AiState]:
 
 
 SENDS = ("any", "local")  # Target.ai_models
-KEPT_LOCAL = "This repository's findings go to models on this network only (its settings say so)."
 
 
 def sends_to(target: Target) -> str:
-    """Which models a target's findings may go to: "any", or "local" ones only. Unset:
-    local only for a repository GitHub last said is private."""
-    return target.ai_models if target.ai_models in SENDS else (
-        "local" if target.private else "any")  # fmt: skip
+    """Which models a target's findings may go to: "any", or "local" ones only. Unless its
+    settings say: any for a Home Assistant app, which is published, and for a repository
+    known to be public. One nobody can say is public (on your own Git server, or not
+    scanned yet) is kept on this network, as a private one is."""
+    if target.ai_models in SENDS:
+        return target.ai_models
+    return "any" if target.profile == "ha" or target.private is False else "local"
+
+
+def kept_local(target: Target) -> str | None:
+    """Why a target's findings go to models on this network only, as the end of a sentence
+    ("..., as it's private"); None when they may go to any."""
+    if sends_to(target) == "any":
+        return None
+    if target.ai_models == "local":
+        return "its settings say so"
+    return "it's private" if target.private else "it isn't known to be public"
 
 
 def may_send(target: Target, model: AiState) -> bool:
@@ -424,7 +447,7 @@ def _finding_material(session: Session, f: Finding, texts: Texts) -> list[str]:
                 *_finding_lines(f, evidence=EVIDENCE_CHARS)]  # fmt: skip
     if f.same_as is not None:
         material.append("Another finding already reports the same vulnerability.")
-    notes = [texts["note.blanked"] if f.scanner == "gitleaks" and f.evidence else None,
+    notes = [texts["note.blanked"] if masking.masked(f) else None,
              texts["note.history"] if history_count([f]) else None,
              unpinned_note(key_actions([f]), texts),
              cache_note([f], texts), auth_note([f], texts)]  # fmt: skip
@@ -751,7 +774,8 @@ def _by_rule(found: list[Finding], texts: Texts, *, scored: bool) -> list[str]:
         if total > 100:
             lines.append(f"The points taken off ({total}) are more than 100, so the score "
                          "stops at 0: it says the list is long, not how long.")  # fmt: skip
-    if any(f.scanner == "gitleaks" for f in found) and texts["note.blanked"]:
+    if any(f.scanner == "gitleaks" or masking.masked(f) for f in found) and (
+            texts["note.blanked"]):
         lines.append(texts["note.blanked"])
     if n := history_count(open_):
         lines.append(f"{_plural(n, 'secret')} of those found {'is' if n == 1 else 'are'} only "
@@ -845,10 +869,13 @@ def _alive(slot: int = 1) -> Iterator[None]:
 def run_once(session: Session, provider: Provider, settings: Settings,
              now: datetime.datetime | None = None, slot: int = 1) -> str:  # fmt: skip
     """Answer the oldest request waiting for this model (slot). Returns "idle", "limit",
-    "wait" (it turned down the last one: not yet), "done", "error" or "retry"."""
+    "wait" (it turned down the last one: not yet), "done", "error", "retry" or "again"
+    (the model turned out to be elsewhere)."""
     now = now or utcnow()
     state = state_row(session, slot)
     state.seen_at = now
+    if not provider.local:  # as asking it has shown since start(), perhaps
+        state.local = False
     mine = AiNote.slot == slot
     # A slow local model may take longer than STUCK: wait for its timeout, then some.
     stuck_after = max(STUCK, datetime.timedelta(seconds=settings.ai_timeout + 60))
@@ -879,8 +906,10 @@ def run_once(session: Session, provider: Provider, settings: Settings,
     target = session.get(Target, note.target_id)
     if target is not None and not may_send(target, state):
         # The portal doesn't offer it, but a request made before the setting changed (or
-        # before GitHub said the repository is private) may be waiting.
-        note.status, note.error, note.finished_at = "error", KEPT_LOCAL, now
+        # before the repository was found to be private) may be waiting.
+        note.status, note.finished_at = "error", now
+        note.error = ("Not sent: this repository's findings go to models on this network only, "
+                      f"as {kept_local(target)}. Its settings (AI review) can say otherwise.")
         session.commit()
         return "error"
     note.status, note.started_at = "running", now
@@ -900,6 +929,16 @@ def run_once(session: Session, provider: Provider, settings: Settings,
     try:
         with _alive(slot):
             answer = provider.ask(system, text, schema)
+    except Elsewhere as e:
+        # Nothing was sent. Taken up again at once, as for a model elsewhere: whether it may
+        # go there is looked at again, and it's scrubbed.
+        state.local = provider.local
+        note.status, note.started_at = "queued", None
+        session.commit()
+        log.warning("%s runs elsewhere (%s), not on this network: what it's sent is scrubbed, "
+                    "and nothing of a repository that isn't known to be public is",
+                    provider.model, e)  # fmt: skip
+        return "again"
     except Retry as e:
         note.tries = (note.tries or 0) + 1
         state.error, state.error_at = str(e), utcnow()
@@ -1039,7 +1078,7 @@ def _work(slot: int, provider: Provider, settings: Settings) -> None:
                 outcome = run_once(session, provider, settings, slot=slot)
         except Exception:
             log.exception("ai pass failed (%s)", provider.model)
-        if outcome in ("done", "error"):
+        if outcome in ("done", "error", "again"):
             continue  # more may be waiting
         time.sleep(RETRY_SECONDS if outcome in ("retry", "limit", "wait") else LOOP_SECONDS)
 
@@ -1059,7 +1098,7 @@ def start(settings: Settings) -> list[tuple[int, Provider]]:
             state.configured, state.provider = provider is not None, setup.provider or None
             state.model, state.seen_at = (provider.model if provider else None), utcnow()
             state.daily_limit = setup.daily_limit
-            state.local = provider is not None and ai_providers.is_local(settings, n)
+            state.local = provider is not None and provider.local  # as check() found it
             if n == 1:
                 state.auto_review = settings.ai_auto_review  # for the portal to show
             # A fresh start that passes the check clears an old problem from the System tab,
@@ -1073,9 +1112,12 @@ def start(settings: Settings) -> list[tuple[int, Provider]]:
             continue
         if problem:
             log.warning("%s", problem)
+        if not provider.local and ai_providers.said_local(settings, n):
+            log.warning("model %s: %s says it runs on this network, but %s runs elsewhere: "
+                        "what it's sent is scrubbed", n, setup.var("LOCAL"), provider.model)
         log.info("model %s: %s (%s, %s), at most %s requests a day", n, provider.model,
                  ai_providers.PROVIDERS[provider.name],
-                 "on this network" if ai_providers.is_local(settings, n) else
+                 "on this network" if provider.local else
                  "elsewhere: what it's sent is scrubbed", setup.daily_limit or "unlimited")
         on.append((n, provider))
     return on

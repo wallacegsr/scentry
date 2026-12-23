@@ -35,17 +35,16 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from scentry import findings, readings
+from scentry import findings, history, readings
 from scentry.config import Settings
 from scentry.models import Scan, Target, utcnow
 from scentry.scanners import ScannerRun, barkley
 
 log = logging.getLogger(__name__)
 RETRY = datetime.timedelta(hours=1)  # after a re-check that couldn't ask OSV
-ACTIVE = ("queued", "running")
 
 
 class _Work:
@@ -63,10 +62,6 @@ class _Work:
 
 def _done(session: Session, target_id: int):
     return select(Scan).where(Scan.target_id == target_id, Scan.rated)
-
-
-def _same_ref(ref: str | None):
-    return Scan.ref.is_(None) if ref is None else Scan.ref == ref
 
 
 def _with_report(session: Session, query, like: Scan | None = None) -> Scan | None:
@@ -152,38 +147,17 @@ def schedule(scan: Scan, settings: Settings, now: datetime.datetime) -> None:
 
 
 def current(session: Session) -> list[Scan]:
-    """The newest scan of each version that matters: installed and offered for a target
-    found in Home Assistant, the last one scanned for one added by hand. Not of a target
-    with a scan waiting or running: a fresh one is on its way."""
-    busy = set(session.scalars(select(Scan.target_id).where(Scan.status.in_(ACTIVE))))
-    out = []
-    targets = session.scalars(select(Target).where(
-        Target.enabled, Target.profile == "ha", Target.hacs_removed_at.is_(None)))  # fmt: skip
-    for target in targets:
-        if target.id in busy:
-            continue
-        if target.origin == "hacs":
-            refs = {target.installed_version, target.available_version} - {None}
-        else:
-            latest = session.scalar(_done(session, target.id).order_by(Scan.id.desc()).limit(1))
-            refs = {latest.ref} if latest is not None else set()
-        for ref in sorted(refs):
-            newest = session.scalar(
-                _done(session, target.id).where(_same_ref(ref)).order_by(Scan.id.desc()).limit(1)
-            )
-            if newest is not None:
-                out.append(newest)
-    return out
-
-
-def candidates(session: Session) -> list[Scan]:
-    """The scans whose advisories are asked again: current ones Barkley stored. (Those
-    rescanned since without its store aren't re-checked.)"""
-    return [s for s in current(session) if s.barkley_id is not None]
+    """The newest scan of each version that matters (history.current), a target's
+    together."""
+    ids = history.current(session)
+    scans = {s.id: s for s in session.scalars(select(Scan).where(Scan.id.in_(ids)))}
+    return [scans[i] for i in ids if i in scans]
 
 
 def due(session: Session, settings: Settings, now: datetime.datetime) -> Scan | None:
-    """The scan whose advisories are most overdue for another look, if any is due."""
+    """The scan whose advisories are most overdue for another look, if any is due: of the
+    current ones that Barkley stored. (Those rescanned since without its store aren't
+    re-checked.) Asked every few seconds while the runner is idle."""
     if not settings.barkley_store or settings.recheck_hours <= 0:
         return None
     every = datetime.timedelta(hours=settings.recheck_hours)
@@ -191,8 +165,11 @@ def due(session: Session, settings: Settings, now: datetime.datetime) -> Scan | 
     def when(s: Scan) -> datetime.datetime:
         return s.advisories_next_at or (s.advisories_checked_at or s.finished_at or now) + every
 
-    ready = [s for s in candidates(session) if when(s) <= now]
-    return min(ready, key=when, default=None)
+    asked = session.scalars(select(Scan).where(
+        Scan.id.in_(history.current(session)), Scan.barkley_id.is_not(None),
+        or_(Scan.advisories_next_at.is_(None), Scan.advisories_next_at <= now))
+        .order_by(Scan.id))  # fmt: skip
+    return min((s for s in asked if when(s) <= now), key=when, default=None)
 
 
 def recheck(session: Session, base: Scan, settings: Settings,

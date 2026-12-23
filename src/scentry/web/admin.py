@@ -281,6 +281,7 @@ def add_pages(app: FastAPI, page: Callable[..., Response], settings: Settings,
         """Ask the runner to look for newer versions when it is next idle."""
         scanner_state.request_check(session)
         session.commit()
+        log.info("%s asked for a check for newer versions of the scanners.", user)
         return RedirectResponse("/scanners", 303)
 
     @app.post("/scanners/{name}")

@@ -492,25 +492,36 @@ def test_recheck_when_due_and_what_it_leaves(session, settings, compared, rechec
 
 
 def test_which_versions_are_rechecked(session, settings, rechecks):
+    def asked_again():
+        """Barkley's ids of the scans whose advisories are asked again, the first due first."""
+        ids, day = [], utcnow() + 2 * DAY
+        while (scan := updates.due(session, settings, day)) is not None:
+            ids.append(scan.barkley_id)
+            scan.advisories_next_at = day + DAY
+            session.flush()
+        session.rollback()
+        return ids
+
     t = hacs(session, "1.0", "1.1")
     reports = {"0.9": report(95), "1.0": report(95), "1.1": report(90)}
     ids = {"0.9": 6, "1.0": 7, "1.1": 8}
     for ref in ("0.9", "1.0", "1.1"):
         run(session, settings, t, ref, FakeBarkley(reports, ids))
-    assert sorted(s.barkley_id for s in updates.candidates(session)) == [7, 8]  # not 0.9
+    assert asked_again() == [7, 8]  # not 0.9
+    assert updates.due(session, settings, utcnow()) is None  # each a day after its scan
 
     worker.enqueue(session, t, "1.1")  # a fresh scan is coming: wait for it
-    assert updates.candidates(session) == []
+    assert asked_again() == [] and updates.current(session) == []
     session.execute(Scan.__table__.delete().where(Scan.status == "queued"))
     t.hacs_removed_at = utcnow()  # uninstalled
     session.commit()
-    assert updates.candidates(session) == []
+    assert asked_again() == []
 
     hand = Target(name="x", profile="ha", source="o/x")
     session.add(hand)
     session.commit()
     run(session, settings, hand, None, FakeBarkley({None: report(90)}, {None: 9}))
-    assert [s.barkley_id for s in updates.candidates(session)] == [9]
+    assert asked_again() == [9]
 
     off = settings.model_copy(update={"barkley_store": ""})
     assert updates.due(session, off, utcnow() + 2 * DAY) is None

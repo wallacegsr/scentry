@@ -75,6 +75,10 @@ class Retry(Exception):
         self.reached, self.until, self.detail = reached, until, detail
 
 
+class Elsewhere(Exception):
+    """Not sent: the model was taken to run on this network, and doesn't."""
+
+
 @dataclass(slots=True)
 class Answer:
     result: dict[str, Any]
@@ -86,6 +90,7 @@ class Answer:
 class Provider(Protocol):
     name: str  # anthropic | ollama | llamacpp | openai
     model: str
+    local: bool  # runs on this network (is_local), as far as is known: ask() can find out
 
     def ask(self, system: str, text: str, schema: dict) -> Answer: ...
 
@@ -150,17 +155,35 @@ class Slot:
 _LOCAL_SUFFIXES = (".local", ".lan", ".internal", ".home.arpa", ".localhost", ".localdomain")
 
 
+def in_cloud(model: str) -> bool:
+    """Whether a model's name says Ollama runs it in its cloud: its tag is "cloud", or ends
+    in "-cloud" (gpt-oss:120b-cloud)."""
+    name, _, tag = model.lower().rpartition(":")
+    return bool(name) and (tag == "cloud" or tag.endswith("-cloud"))
+
+
+def said_local(settings: Settings, n: int = 1) -> bool | None:
+    """A slot's SCENTRY_AI_LOCAL; None when it isn't set."""
+    return settings.ai_local if n == 1 else getattr(settings, f"ai_{n}_local")
+
+
 def is_local(settings: Settings, n: int = 1) -> bool:
     """Whether a slot's model runs on this machine or network: its SCENTRY_AI_LOCAL, else
     its address, which is a loopback or private one, a name without dots (a container's,
     host.docker.internal's sort) or under .local, .lan, .internal or .home.arpa. Claude
-    never is. A public name can be pointed at a LAN, but isn't taken as one unasked."""
-    said = settings.ai_local if n == 1 else getattr(settings, f"ai_{n}_local")
+    never is, nor a model named as one Ollama runs in its cloud (Ollama on this machine
+    passes its requests on). A public name can be pointed at a LAN, but isn't taken as one
+    unasked."""
+    said = said_local(settings, n)
     s = Slot.of(settings, n)
     if s.provider == "anthropic" or not s.provider:
         return False
+    if s.provider == "ollama" and in_cloud(s.model):
+        return False
     if said is not None:
         return said
+    if in_cloud(s.model):  # Ollama's too, through its OpenAI-compatible API
+        return False
     host = (urlsplit(s.base_url or DEFAULT_URL.get(s.provider, "")).hostname or "").lower()
     if not host:
         return False
@@ -174,6 +197,13 @@ def is_local(settings: Settings, n: int = 1) -> bool:
 def make(settings: Settings, n: int = 1, *, client=None,
          http=None) -> tuple[Provider | None, str]:  # fmt: skip
     """The provider a slot of the settings chooses, or None and why it is off."""
+    provider, off = _make(settings, n, client, http)
+    if provider is not None:
+        provider.local = is_local(settings, n)
+    return provider, off
+
+
+def _make(settings: Settings, n: int, client, http) -> tuple[Provider | None, str]:
     s = Slot.of(settings, n)
     kind = s.provider
     if not kind:
@@ -291,6 +321,7 @@ def _wrote(text: str | None, why: str = "") -> str:
 
 class Claude:
     name = "anthropic"
+    local = False
 
     def __init__(self, client, model: str, key_var: str = "SCENTRY_ANTHROPIC_API_KEY"):
         self.client, self.model, self.key_var = client, model, key_var
@@ -580,28 +611,47 @@ class Ollama:
 
     name = "ollama"
 
-    def __init__(self, url: str, model: str, context: int, http: Callable[..., Reply]):
+    def __init__(self, url: str, model: str, context: int, http: Callable[..., Reply],
+                 local: bool = False):  # fmt: skip
         self.url, self.model, self.context, self.http = url, model, context, http
+        self.local = local
 
     def check(self) -> str | None:
         try:
             reply = self.http("GET", f"{self.url}/api/tags", timeout=10)
         except (Retry, AiError) as e:
             return str(e)
-        names = {m.get("name") for m in (reply.data or {}).get("models") or []
-                 if isinstance(m, dict)} if isinstance(reply.data, dict) else set()  # fmt: skip
         if reply.status != 200:
             return f"{self.url} doesn't look like Ollama (HTTP {reply.status})"
+        models = reply.data.get("models") if isinstance(reply.data, dict) else None
         wanted = self.model if ":" in self.model else f"{self.model}:latest"
-        if wanted not in names:
+        listed = next((m for m in models or () if isinstance(m, dict)
+                       and str(m.get("name")).lower() == wanted.lower()), None)  # fmt: skip
+        if listed is None:
             return f"Ollama has no model {self.model}: pull it with `ollama pull {self.model}`"
+        if listed.get("remote_host"):
+            self.local = False
         return None
+
+    def _remote(self) -> str | None:
+        """The server Ollama passes this model's requests on to, its cloud's say; None when
+        it runs it itself. Asked of Ollama, as the name needn't tell: a copy of a cloud
+        model, or a model made from one, can be called anything."""
+        try:
+            reply = self.http("POST", f"{self.url}/api/show", {"model": self.model}, timeout=10)
+        except AiError as e:  # no answer in time: the material isn't sent either
+            raise Retry(str(e), detail=e.detail) from e
+        host = reply.data.get("remote_host") if isinstance(reply.data, dict) else None
+        return host if isinstance(host, str) and host else None
 
     def ask(self, system: str, text: str, schema: dict) -> Answer:
         guess = (len(system) + len(text)) // CHARS_PER_TOKEN
         if guess + OUTPUT_ROOM > self.context:
             raise AiError(f"Too much to send: about {guess} tokens, and the model's context "
                           f"is {self.context} (SCENTRY_AI_CONTEXT).")  # fmt: skip
+        if self.local and (host := self._remote()):  # before any of the material is sent
+            self.local = False
+            raise Elsewhere(_cut(host, 100))
         reply = self.http("POST", f"{self.url}/api/chat", {
             "model": self.model,
             "stream": False,
@@ -644,6 +694,7 @@ NO_SCHEMA_FORMAT: set[str] = set()
 
 class OpenAICompatible:
     name = "openai"
+    local = False  # make() says
     counted = True  # a request it turns down counts: a hosted API may count it too
     stream = False  # a hosted API answers in good time
 

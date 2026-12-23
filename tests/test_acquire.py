@@ -65,7 +65,8 @@ def fetch(monkeypatch, dest, settings, git, size=None):
 
 def test_a_small_repository_is_cloned_whole(monkeypatch, tmp_path, settings):
     git = FakeGit("ok")
-    assert fetch(monkeypatch, tmp_path / "tree", settings, git, 12) == acquire.Fetched(SHA)
+    assert fetch(monkeypatch, tmp_path / "tree", settings, git, 12) == acquire.Fetched(
+        SHA, private=False)  # a public site, and no token was needed
     assert "--depth" not in git.clones_made[0] and (tmp_path / "tree" / ".git").is_dir()
 
 
@@ -73,7 +74,7 @@ def test_a_big_repository_is_its_latest_commit(monkeypatch, tmp_path, settings):
     git = FakeGit("ok")
     got = fetch(monkeypatch, tmp_path / "tree", settings, git, 533)
     assert got == acquire.Fetched(
-        SHA, "the repository is 533 MB on GitHub with its history, more than 200 MB")
+        SHA, "the repository is 533 MB on GitHub with its history, more than 200 MB", False)
     [cmd] = git.clones_made  # straight away: no full clone first
     assert cmd[cmd.index("--depth") + 1] == "1"
     # The files stay, .git goes: Gitleaks reads the files, not one commit that changes.
@@ -90,7 +91,7 @@ def test_a_clone_out_of_time_or_space_is_tried_again_with_less(
 ):
     git = FakeGit(outcome, "ok")
     got = fetch(monkeypatch, tmp_path / "tree", settings, git)  # GitHub didn't say
-    assert got == acquire.Fetched(SHA, why)
+    assert got == acquire.Fetched(SHA, why, False)
     assert ["--depth" in c for c in git.clones_made] == [False, True]
 
 
@@ -199,3 +200,42 @@ def test_github_says_whether_a_repository_is_private(monkeypatch, settings):
     assert acquire.github_repo(URL, settings) == (2, False)
     assert acquire.github_repo(URL, settings) == (None, True)  # GitHub won't show it
     assert acquire.github_repo(URL, settings) == (None, None)  # the hourly limit
+
+
+def test_a_repository_is_private_by_what_anyone_can_read(monkeypatch, settings):
+    """Where GitHub's API didn't say. None (not known) is kept on local models."""
+    import urllib.error
+
+    asked, answers = [], []
+
+    def urlopen(req, timeout):
+        asked.append(req.full_url)
+        assert "Authorization" not in {k.title() for k in req.headers}  # asked as anyone
+        if isinstance(a := answers.pop(0), Exception):
+            raise a
+        return a
+
+    monkeypatch.setattr(acquire.urllib.request, "urlopen", urlopen)
+
+    def error(code):
+        return urllib.error.HTTPError("u", code, "no", {}, None)
+
+    # Cloned without a token from a site that shows anyone its public repositories.
+    for url in (URL, "https://gitlab.com/a/b", "https://codeberg.org/a/b.git"):
+        assert acquire.is_private(url, settings) is False
+    # A server of one's own shows a repository to whoever is on the network.
+    assert acquire.is_private("https://git.example.lan/a/b.git", settings) is None
+    assert asked == []
+    # With a token, a clone says nothing: the site is asked without it.
+    mine = settings.model_copy(update={"git_tokens": {"gitlab.com": "glpat-x", "git.sr.ht": "x",
+                                                      "git.example.lan": "x"}})  # fmt: skip
+    ok = Answer(b"")
+    ok.status = 200
+    answers += [ok, error(401), error(404), error(503), OSError("no route")]
+    url = "https://gitlab.com/a/b"
+    assert [acquire.is_private(url, mine) for _ in range(5)] == [False, True, True, None, None]
+    assert set(asked) == {"https://gitlab.com/a/b.git/info/refs?service=git-upload-pack"}
+    answers.append(ok)
+    assert acquire.is_private("https://git.sr.ht/~me/x", mine) is False
+    assert asked[-1] == "https://git.sr.ht/~me/x/info/refs?service=git-upload-pack"
+    assert acquire.is_private("https://git.example.lan/a/b.git", mine) is None and not answers

@@ -2,19 +2,79 @@
 
 from __future__ import annotations
 
+import json
 import math
 import tempfile
+from collections.abc import Mapping
 from functools import lru_cache
+from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import Field, PrivateAttr, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import (
+    BaseSettings,
+    PydanticBaseSettingsSource,
+    SettingsConfigDict,
+    SettingsError,
+)
+
+# The settings that hold a secret. The log blanks their values (logs.secrets_of), and each
+# can come from a file instead: SCENTRY_<NAME>_FILE says which one (a Docker secret's, say),
+# so that the value isn't among the container's settings, which `docker inspect` shows.
+SECRETS = ("database_url", "admin_password", "git_tokens", "public_github_token", "hass_token",
+           "notify_urls", "anthropic_api_key", "ai_api_key", "ai_2_api_key",
+           "ai_3_api_key")  # fmt: skip
+
+
+class SecretFiles(PydanticBaseSettingsSource):
+    """The secrets whose files `variables` name (the environment, or .env). A file wins
+    over the variable that holds the value itself; an empty one doesn't."""
+
+    def __init__(self, settings_cls: type[BaseSettings],
+                 variables: Mapping[str, str | None]) -> None:  # fmt: skip
+        super().__init__(settings_cls)
+        self.variables = variables
+
+    def get_field_value(self, field: Any, field_name: str) -> tuple[Any, str, bool]:
+        path = (self.variables.get(f"scentry_{field_name}_file") or "").strip()
+        if not path:
+            return None, field_name, False
+        try:
+            text = Path(path).read_text("utf-8").strip()
+        except (OSError, ValueError) as e:
+            raise SettingsError(
+                f"SCENTRY_{field_name.upper()}_FILE: {path} can't be read ({type(e).__name__}). "
+                "Scentry's containers run as user 10001, who has to be able to.") from e
+        return text or None, field_name, self.field_is_complex(field)
+
+    def __call__(self) -> dict[str, Any]:
+        found = {}
+        for name in SECRETS:
+            value, _, is_json = self.get_field_value(self.settings_cls.model_fields[name], name)
+            if value is None:
+                continue
+            if is_json:
+                try:
+                    value = json.loads(value)
+                except ValueError:  # its message quotes nothing, but its traceback would
+                    raise SettingsError(
+                        f"The file SCENTRY_{name.upper()}_FILE names isn't JSON.") from None
+            found[name] = value
+        return found
 
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_prefix="SCENTRY_", env_file=".env", extra="ignore", env_ignore_empty=True
-    )
+        env_prefix="SCENTRY_", env_file=".env", extra="ignore", env_ignore_empty=True,
+        hide_input_in_errors=True,  # a value that's wrong may be a token in the wrong form
+    )  # fmt: skip
+
+    @classmethod
+    def settings_customise_sources(cls, settings_cls, init_settings, env_settings,
+                                   dotenv_settings, file_secret_settings):  # fmt: skip
+        return (init_settings,
+                SecretFiles(settings_cls, env_settings.env_vars), env_settings,
+                SecretFiles(settings_cls, dotenv_settings.env_vars), dotenv_settings)  # fmt: skip
 
     database_url: str = "sqlite:///./scentry.db"
 
@@ -25,7 +85,9 @@ class Settings(BaseSettings):
     admin_user: str = "admin"
     admin_password: str = ""
     proxy_user_header: str = "Remote-User"
-    trusted_proxies: list[str] = Field(default_factory=list)  # CIDRs allowed to set it
+    # The addresses allowed to set it: whoever connects from one is whoever the header
+    # says, so this is the proxy's own address, not a network others are on.
+    trusted_proxies: list[str] = Field(default_factory=list)
     # Run directly, the portal listens on this computer only. The web image sets
     # SCENTRY_HOST to every interface: there, compose decides where it's published.
     host: str = "127.0.0.1"
@@ -48,6 +110,10 @@ class Settings(BaseSettings):
     # --- scanning ----------------------------------------------------------------
     work_dir: str = Field(default_factory=tempfile.gettempdir)
     scanner_timeout: int = 900
+    # Which repositories' dependencies OSV-Scanner compares here, with osv.dev's advisories
+    # downloaded once a day, instead of asking osv.dev about each by name: "private" (and
+    # any not known to be public), "always" or "never".
+    osv_offline: Literal["private", "always", "never"] = "private"
     disabled_scanners: list[str] = Field(default_factory=list)
     semgrep_config: str = "p/default"
     # False: ignore files and inline "nosemgrep"/"nosec" comments in a repository are
@@ -149,8 +215,9 @@ class Settings(BaseSettings):
     ai_auto_review: Literal["off", "all", "1", "2", "3"] = "off"
     # Whether each model runs on this machine or network (SCENTRY_AI_LOCAL,
     # SCENTRY_AI_2_LOCAL...). Unset: worked out from its address (ai_providers.is_local).
-    # A private repository's findings go to local models only, unless its page says
-    # otherwise; and what goes to a model elsewhere is scrubbed (privacy.py).
+    # Findings of a repository not known to be public go to local models only, unless its
+    # page says otherwise; and what goes to a model elsewhere is scrubbed (privacy.py).
+    # One Ollama runs in its cloud is never local, whatever this says.
     ai_local: bool | None = None
     ai_2_local: bool | None = None
     ai_3_local: bool | None = None

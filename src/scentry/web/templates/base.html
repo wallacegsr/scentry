@@ -29,6 +29,13 @@
     </nav>
   </header>
   <main class="wrap">
+    {% if stranded %}
+    <section class="alert warn">
+      <div><strong>The runner isn't running,</strong> so {{ stranded }} scan{{ "s wait" if stranded != 1 else " waits" }} for it.
+        <div class="small">{% if runner_seen %}It was last heard of {{ runner_seen|ago(now) }}.{% else %}It hasn't been heard of yet.{% endif %}
+          Its output says why: <span class="mono">docker compose logs runner</span>.</div></div>
+    </section>
+    {% endif %}
     {% if refresh %}
     <p class="live small"><span class="pulse"></span>{{ refresh_what or "A scan is in progress" }}: this page refreshes every {{ refresh_seconds }} seconds
       until it finishes. <a href="{{ here }}&amp;refresh=0">Pause</a> (to write a suppression, say).</p>

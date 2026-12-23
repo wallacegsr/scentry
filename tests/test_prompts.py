@@ -22,8 +22,9 @@ class Model:
 
     name, model = "ollama", "qwen3.5:9b"
 
-    def __init__(self, result=None):
+    def __init__(self, result=None, local=True):
         self.result, self.sent = result or {"answer": "Nobody can reach it."}, []
+        self.local = local
 
     def ask(self, system, text, schema):
         self.sent.append((system, text, schema))
@@ -42,7 +43,8 @@ def client(settings):
 
 
 def _seed(session, slots=(1,), local=True):
-    t = Target(name="app", profile="owned", source="https://git.example/me/app.git")
+    t = Target(name="app", profile="owned", source="https://git.example/me/app.git",
+               private=False)  # fmt: skip
     session.add(t)
     session.flush()
     scan = Scan(target_id=t.id, status="done", verdict="C", score=72, complete=True)
@@ -235,7 +237,7 @@ def test_a_private_word_in_a_prompt_stays_home(settings):
         prompts.save_builtin(session, "system.who", "You help acme-corp's admin.", "admin")
         p = _add(session, body="Does this matter to acme-corp?")
         ai.request(session, "finding", f.id, t.id, "admin", 1, p.id)
-        model = Model()
+        model = Model(local=False)
         assert ai.run_once(session, model, settings) == "done"
         system, text, _ = model.sent[0]
         assert "acme-corp" not in system + text
