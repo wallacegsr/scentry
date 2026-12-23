@@ -7,6 +7,7 @@ import subprocess
 import sys
 import unicodedata
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import select
@@ -464,14 +465,33 @@ def test_bandit_skips_rules_that_say_nothing_about_security():
     from scentry.scanners.tools import Bandit, Gitleaks
 
     assert Bandit.whole_lines and not Gitleaks.whole_lines
-    from types import SimpleNamespace
-
     ctx = SimpleNamespace(settings=SimpleNamespace(honor_repo_ignores=False))
     cmd = Bandit().command(ctx, Path("out.sarif"))
     assert cmd[cmd.index("--skip") + 1] == "B101,B404"
 
 
 # --- queue ---------------------------------------------------------------------------
+
+
+def test_the_runner_starts_with_what_is_due_on_a_machine_just_started(session, settings,
+                                                                      monkeypatch):  # fmt: skip
+    """Its clock counts from when the machine started: scheduled scans don't wait for that
+    to be a minute ago, nor the clearing out for hours."""
+    class Stop(Exception):
+        pass
+
+    def stop(seconds):
+        raise Stop
+
+    did = []
+    monkeypatch.setattr(worker, "time", SimpleNamespace(monotonic=lambda: 5.0, sleep=stop))
+    monkeypatch.setattr(worker, "schedule_due", lambda s: did.append("scheduled"))
+    monkeypatch.setattr(worker.retention, "prune",
+                        lambda *a: did.append("cleared out") or (0, 0))  # fmt: skip
+    monkeypatch.setattr(worker.scanner_state, "check_due", lambda *a: False)
+    with pytest.raises(Stop):
+        worker._loop(settings.model_copy(update={"keep_days": 30}))
+    assert did == ["scheduled", "cleared out"]
 
 
 def test_queue_and_schedule(session):

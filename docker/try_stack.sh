@@ -18,6 +18,16 @@ new() { compose -f compose.yaml -f compose.build.yaml "$@"; }
 portal() { curl -fsS -m 20 -u "admin:$SCENTRY_ADMIN_PASSWORD" "$@"; }
 sql() { new exec -T db psql -U scentry -d scentry -Atc "$1"; }
 fail() { echo "PROBLEM: $1"; exit 1; }
+# Not `up --wait`: some versions of Compose refuse it for a service without a healthcheck.
+answers() {
+  for _ in $(seq 100); do
+    if curl -fsS -m 5 -o /dev/null "http://127.0.0.1:$SCENTRY_PORT/healthz" 2>/dev/null; then
+      return
+    fi
+    sleep 3
+  done
+  fail "the portal doesn't answer"
+}
 finish() {
   code=$?
   if [ "$code" != 0 ]; then new ps -a || true; new logs --no-color --tail 60 || true; fi
@@ -30,13 +40,15 @@ trap finish EXIT
 release=$(git describe --tags --abbrev=0 --match 'v*' HEAD^)
 echo "== $release, with a repository in it"
 git show "$release:compose.yaml" > "$old"
-SCENTRY_VERSION=${release#v} compose -f "$old" up -d --wait --wait-timeout 300
+SCENTRY_VERSION=${release#v} compose -f "$old" up -d
+answers
 portal -o /dev/null -d profile=owned -d source=https://github.com/octocat/Hello-World.git \
   "http://127.0.0.1:$SCENTRY_PORT/targets"
 
 echo "== This version, on the same database"
 new build --quiet
-new up -d --wait --wait-timeout 300 --remove-orphans
+new up -d --remove-orphans
+answers
 page=$(portal "http://127.0.0.1:$SCENTRY_PORT/code" "http://127.0.0.1:$SCENTRY_PORT/repos")
 grep -q "Hello-World" <<<"$page" || fail "the repository added before the upgrade is gone"
 
@@ -87,4 +99,10 @@ echo "$last"
 [[ $last == done* ]] || fail "the scan didn't finish"
 page=$(portal "http://127.0.0.1:$SCENTRY_PORT/system")
 grep -q "0 scans running, 0 waiting" <<<"$page" || fail "the portal doesn't see the runner"
+
+echo "== Nothing stopped"
+stopped=$(comm -23 <(new config --services | sort) <(new ps --services --status running | sort))
+[ -z "$stopped" ] || fail "not running: $stopped"
+again=$(new ps -q | xargs docker inspect -f '{{.Name}} {{.RestartCount}}' | grep -v ' 0$' || true)
+[ -z "$again" ] || fail "started again: $again"
 echo "The stack works."

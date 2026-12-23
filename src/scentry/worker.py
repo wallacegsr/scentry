@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextlib
 import datetime
 import logging
+import math
 import threading
 import time
 from collections.abc import Iterator
@@ -206,7 +207,7 @@ def main(settings: Settings | None = None) -> None:
 
 
 def _loop(settings: Settings) -> None:
-    last_schedule = last_prune = 0.0
+    last_schedule = last_prune = -math.inf  # not 0: the clock starts there with the machine
     while True:
         if proc.left_running:
             log.error("stopping: a new start leaves behind what couldn't be stopped")
