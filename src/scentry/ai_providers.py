@@ -231,6 +231,11 @@ def _make(settings: Settings, n: int, client, http) -> tuple[Provider | None, st
 # --- answers ----------------------------------------------------------------------------
 
 
+# What the prompts ask to leave empty when there is nothing to say (prompts.py). A model
+# that isn't held to the schema leaves it out instead, or writes null: that is empty too.
+MAY_BE_EMPTY = frozenset({"noise", "scanner", "rule", "files", "quote"})
+
+
 def _fitted(value: Any, schema: dict, at: str = "") -> Any:
     """`value` with the fields the schema has, and no others. ValueError, saying what is
     wrong and where (in the schema's words, none of the model's), when it doesn't fit."""
@@ -238,6 +243,9 @@ def _fitted(value: Any, schema: dict, at: str = "") -> Any:
     if schema["type"] == "object":
         if not isinstance(value, dict):
             raise ValueError(f"{what} isn't an object")
+        value = value | {k: [] if s["type"] == "array" else ""
+                         for k, s in schema["properties"].items()
+                         if k in MAY_BE_EMPTY and value.get(k) is None}  # fmt: skip
         if missing := [k for k in schema["properties"] if k not in value]:
             raise ValueError(f"{what} has no {', '.join(missing)}")
         return {k: _fitted(value[k], s, f"{at}.{k}" if at else k)
@@ -271,9 +279,9 @@ def _pieces(text: str) -> dict[str, Any] | None:
 
 def parse(text: str, schema: dict) -> dict[str, Any]:
     """The answer, if it is the JSON asked for. (Models that don't constrain their output
-    sometimes wrap it in a Markdown code fence, split its fields over several objects, or
-    add one of their own, as DeepSeek did an empty "priorities_note": that much is
-    forgiven, and what wasn't asked for is left out.)"""
+    sometimes wrap it in a Markdown code fence, split its fields over several objects, add
+    one of their own, as DeepSeek did an empty "priorities_note", or leave out one that
+    was to be empty: that much is forgiven, and what wasn't asked for is left out.)"""
     answer = text
     if m := _FENCED.match(text or ""):
         text = m[1]
@@ -744,8 +752,10 @@ class OpenAICompatible:
             NO_SCHEMA_FORMAT.add(self.url)
             log.info("%s doesn't take a JSON schema as the answer's format: asking it for "
                      "a JSON object instead", self.url)  # fmt: skip
-        system += ("\n\nAnswer with one JSON object, and nothing else, that follows this "
-                   f"JSON schema:\n{json.dumps(schema, separators=(',', ':'))}")
+        system += ("\n\nAnswer with one JSON object, and nothing else, that follows the JSON "
+                   "schema below. Write every field it has and no other: one to be left "
+                   'empty is written too, as "" or [].\n'
+                   f"{json.dumps(schema, separators=(',', ':'))}")
         return self._answer(self._post(system, text, {"type": "json_object"}), schema)
 
     def _post(self, system: str, text: str, answer_format: dict) -> Reply:

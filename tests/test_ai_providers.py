@@ -843,6 +843,33 @@ def test_fields_nobody_asked_for_are_left_out():
         assert raised.value.detail.startswith(f"Not what was asked for: {said}. Its answer")
 
 
+def test_a_field_that_was_to_be_empty_may_be_left_out():
+    """Asked to leave scanner, rule, files and quote empty for a single finding, DeepSeek
+    has left them out. What an answer can't do without is still asked for."""
+    from scentry import ai, ai_providers
+
+    item = {"title": "B606 in accounts.py", "why": "A fixed command."}
+    empty = {"scanner": "", "rule": "", "files": "", "quote": ""}
+    review = {"overview": "Calm.", "priorities": [], "noise": [item, {**item, "rule": None}],
+              "advice": "Nothing."}  # fmt: skip
+    got = ai_providers.parse(json.dumps(review), ai.SCAN_SCHEMA)
+    assert got["noise"] == [{**item, **empty}] * 2
+    for noise in ({"noise": None}, {}):
+        answer = {k: v for k, v in review.items() if k != "noise"} | noise
+        assert ai_providers.parse(json.dumps(answer), ai.SCAN_SCHEMA)["noise"] == []
+    finding = {"summary": "s", "real": "unclear", "reason": "r", "fix": "f"}
+    assert ai_providers.parse(json.dumps(finding), ai.FINDING_SCHEMA) == {**finding, "quote": ""}
+
+    for left_out in ("overview", "priorities", "advice"):
+        answer = {k: v for k, v in review.items() if k != left_out}
+        with pytest.raises(AiError) as raised:
+            ai_providers.parse(json.dumps(answer), ai.SCAN_SCHEMA)
+        assert f"the answer has no {left_out}." in raised.value.detail
+    with pytest.raises(AiError) as raised:
+        ai_providers.parse(json.dumps({**review, "noise": [{"title": "B606"}]}), ai.SCAN_SCHEMA)
+    assert "noise[0] has no why." in raised.value.detail
+
+
 def test_a_brace_left_over_from_the_json_is_taken_off():
     from scentry import ai_providers
 

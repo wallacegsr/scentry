@@ -611,7 +611,7 @@ def test_the_log_has_the_whole_error(session, settings, caplog):
     written = json.dumps(unusable)
     assert caplog.records[-1].getMessage() == (
         f"finding {f.id}, claude-opus-5-5: The answer wasn't in the expected form.\n"
-        "Not what was asked for: the answer has no real, reason, fix, quote. "
+        "Not what was asked for: the answer has no real, reason, fix. "
         f"Its answer ({len(written)} characters):\n"
         f"{written}")  # fmt: skip
 
