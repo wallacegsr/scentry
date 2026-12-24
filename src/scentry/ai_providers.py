@@ -231,13 +231,26 @@ def _make(settings: Settings, n: int, client, http) -> tuple[Provider | None, st
 # --- answers ----------------------------------------------------------------------------
 
 
-def _shape(value: Any, schema: dict) -> bool:
+def _fitted(value: Any, schema: dict, at: str = "") -> Any:
+    """`value` with the fields the schema has, and no others. ValueError, saying what is
+    wrong and where (in the schema's words, none of the model's), when it doesn't fit."""
+    what = at or "the answer"
     if schema["type"] == "object":
-        return (isinstance(value, dict) and set(value) == set(schema["required"])
-                and all(_shape(value[k], s) for k, s in schema["properties"].items()))
+        if not isinstance(value, dict):
+            raise ValueError(f"{what} isn't an object")
+        if missing := [k for k in schema["properties"] if k not in value]:
+            raise ValueError(f"{what} has no {', '.join(missing)}")
+        return {k: _fitted(value[k], s, f"{at}.{k}" if at else k)
+                for k, s in schema["properties"].items()}  # fmt: skip
     if schema["type"] == "array":
-        return isinstance(value, list) and all(_shape(v, schema["items"]) for v in value)
-    return isinstance(value, str) and ("enum" not in schema or value in schema["enum"])
+        if not isinstance(value, list):
+            raise ValueError(f"{what} isn't a list")
+        return [_fitted(v, schema["items"], f"{at}[{i}]") for i, v in enumerate(value)]
+    if not isinstance(value, str):
+        raise ValueError(f"{what} isn't text")
+    if "enum" in schema and value not in schema["enum"]:
+        raise ValueError(f"{what} isn't one of {', '.join(schema['enum'])}")
+    return value
 
 
 _FENCED = re.compile(r"^\s*```(?:json)?\s*(.*?)\s*```\s*$", re.DOTALL)
@@ -258,8 +271,9 @@ def _pieces(text: str) -> dict[str, Any] | None:
 
 def parse(text: str, schema: dict) -> dict[str, Any]:
     """The answer, if it is the JSON asked for. (Models that don't constrain their output
-    sometimes wrap it in a Markdown code fence, or split its fields over several objects:
-    that much is forgiven.)"""
+    sometimes wrap it in a Markdown code fence, split its fields over several objects, or
+    add one of their own, as DeepSeek did an empty "priorities_note": that much is
+    forgiven, and what wasn't asked for is left out.)"""
     answer = text
     if m := _FENCED.match(text or ""):
         text = m[1]
@@ -273,9 +287,11 @@ def parse(text: str, schema: dict) -> dict[str, Any]:
         if result is None:
             raise AiError("The answer wasn't in the expected form.",
                           detail=_wrote(answer, f"Not JSON: {e}")) from e  # fmt: skip
-    if not _shape(result, schema):
+    try:
+        result = _fitted(result, schema)
+    except ValueError as e:
         raise AiError("The answer wasn't in the expected form.",
-                      detail=_wrote(answer, "Not the fields and choices asked for"))  # fmt: skip
+                      detail=_wrote(answer, f"Not what was asked for: {e}")) from e  # fmt: skip
     for key in ("priorities", "noise"):
         if key in result:
             result[key] = result[key][:5]

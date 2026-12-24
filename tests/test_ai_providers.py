@@ -808,11 +808,39 @@ def test_an_answer_split_over_several_objects_is_put_together():
         ('{"overview": "A."}\n["vite"]', "Not JSON: Extra data"),  # not an object
         ('{"overview": "A."}\n{"priorities": [', "Not JSON: Extra data"),  # cut off
         ('{"overview": "A."}\nThat is all.', "Not JSON: Extra data"),  # words after it
-        ('{"overview": "A."}\n{"advice": "B."}', "Not the fields"),  # a field missing
+        ('{"overview": "A."}\n{"advice": "B."}',  # a field missing
+         "Not what was asked for: the answer has no priorities."),
     ):
         with pytest.raises(AiError) as raised:
             ai_providers.parse(bad, schema)
         assert raised.value.detail.startswith(said), bad
+
+
+def test_fields_nobody_asked_for_are_left_out():
+    """DeepSeek has ended a complete review with an empty "priorities_note". What was asked
+    for still has to be there, and an answer that is turned down says what is wrong."""
+    from scentry import ai, ai_providers
+
+    review = {"overview": "Calm.", "priorities": [{"title": "vite", "why": "Old."}],
+              "noise": [], "advice": "Update vite."}  # fmt: skip
+    extra = {**review, "priorities": [{**review["priorities"][0], "severity": "low"}],
+             "priorities_note": ""}  # fmt: skip
+    assert ai_providers.parse(json.dumps(extra), ai.SCAN_SCHEMA) == review
+
+    finding = {"summary": "s", "real": "likely", "reason": "r", "fix": "f", "quote": "q"}
+    for schema, bad, said in (
+        (ai.SCAN_SCHEMA, {**review, "priorities": [{"title": "vite", "note": "x"}]},
+         "priorities[0] has no why"),
+        (ai.SCAN_SCHEMA, {**review, "priorities": ["vite"]}, "priorities[0] isn't an object"),
+        (ai.SCAN_SCHEMA, {**review, "noise": {}}, "noise isn't a list"),
+        (ai.SCAN_SCHEMA, {**review, "advice": None}, "advice isn't text"),
+        (ai.SCAN_SCHEMA, [review], "the answer isn't an object"),
+        (ai.FINDING_SCHEMA, {**finding, "real": "<maybe>"},
+         "real isn't one of likely, unlikely, unclear"),
+    ):  # fmt: skip
+        with pytest.raises(AiError) as raised:
+            ai_providers.parse(json.dumps(bad), schema)
+        assert raised.value.detail.startswith(f"Not what was asked for: {said}. Its answer")
 
 
 def test_a_brace_left_over_from_the_json_is_taken_off():
