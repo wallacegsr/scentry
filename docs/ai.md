@@ -30,9 +30,9 @@ in 600 generated pages is one entry, with how many places, which folders, and a 
 of examples in full. A dependency's known vulnerabilities are listed together, after the
 code's own findings, so a lockfile's hundred advisories can't crowd out a single problem
 in the code. Past the first few dozen, each rule gets a line. The review is also told
-how the score is worked out and what it comes from, what you have suppressed, and that
-noise is quieted by suppressing a rule in some files in Scentry, not with the
-repository's own ignore files.
+how the score is worked out and what it comes from, what you have suppressed, where and
+why, and that noise is quieted by suppressing a rule in some files in Scentry, not with
+the repository's own ignore files.
 
 Some facts are worked out for the model, so it doesn't have to guess or add up:
 

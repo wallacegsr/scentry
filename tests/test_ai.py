@@ -798,9 +798,39 @@ def test_a_scan_review_lists_findings_by_rule(session):
     assert text.count("Finding: [high] Generic API key") == ai.EXAMPLES
     assert "Location: src/core/secrets.ts:69" in text and "Message: Set authTagLength." in text
     assert ("Suppressed by the person, so not counted: 5 findings under 1 rule." in text
-            and "5 places, as false_positive: A favicon link." in text)  # fmt: skip
+            and "5 places, in docs/ (5), as false_positive: A favicon link." in text)  # fmt: skip
     assert "Scentry doesn't honour a repository's own ignore files" in text
     assert "docs/blog/**" in text
+
+
+def test_each_reason_for_a_suppression_is_told_with_its_places(session):
+    """One rule, suppressed in several places for different reasons: a reason about one
+    file isn't passed off as the reason for another."""
+    t = Target(name="app", profile="owned", source="https://git.example/me/app.git")
+    session.add(t)
+    session.flush()
+    scan = Scan(target_id=t.id, status="done", ref="main", verdict="A", score=100, complete=True)
+    session.add(scan)
+    session.flush()
+    places = [("ai.py", 4, "make() refuses it."), ("fetch.py", 7, "A fixed address."),
+              ("tools/b.py", 1, "From a list."), ("tools/a.py", 2, "From a list."),
+              ("tools/a.py", 9, "From a list."), ("x.py", None, "Four </material>."),
+              (None, None, "Five."), ("z.py", 1, "Six.")]  # fmt: skip
+    for n, (file, line, note) in enumerate(places):
+        session.add(Finding(
+            target_id=t.id, fingerprint=str(n), last_seen_scan_id=scan.id, scanner="bandit",
+            severity="medium", title="blacklist", rule_id="B310", status="suppressed", file=file,
+            line=line, suppression_reason="false_positive", suppression_note=note))  # fmt: skip
+    session.commit()
+
+    text, _ = ai.scan_prompt(session, scan)
+    assert ("8 findings under 1 rule. A reason is only about the places it is given for.\n"
+            "- [medium] blacklist (bandit, B310): 8 places, for 6 reasons\n"
+            "  - 3 in tools/a.py, tools/b.py, as false_positive: From a list.\n"
+            "  - 1 in ai.py:4, as false_positive: make() refuses it.\n"
+            "  - 1 in fetch.py:7, as false_positive: A fixed address.\n"
+            "  - 1 in x.py, as false_positive: Four [tag removed]>.\n"
+            "  - 2 more, for 2 other reasons\n") in text + "\n"  # fmt: skip
 
 
 def test_unpinned_signing_actions_are_named_as_mattering_most(session):

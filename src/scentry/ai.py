@@ -81,6 +81,8 @@ FOLDERS = 4  # folders named for each rule
 ROLL_UP = 8  # folders are taken up to their parents until there are no more than this
 PACKAGE_VULNS = 8  # a vulnerable package's vulnerabilities named
 MAX_SUPPRESSED = 10  # suppressed rules listed
+MAX_REASONS = 4  # reasons given for each, those for the most places first
+MAX_FILES = 3  # files named for each reason; its folders when there are more
 MESSAGE_CHARS = 800
 EVIDENCE_CHARS = 1500
 
@@ -596,6 +598,41 @@ def _confidence(found: list[Finding]) -> str | None:
     return max(rated, key=sarif.CONFIDENCES.index) if rated else None
 
 
+def _where(found: list[Finding]) -> str:
+    """Where a few findings are, by file; by folder when there are many."""
+    if len(found) == 1 and found[0].file and found[0].line:
+        return clean(f"{found[0].file}:{found[0].line}", 200)
+    files = sorted({f.file for f in found if f.file})
+    if len(files) > MAX_FILES:
+        return _folders(found)
+    return ", ".join(clean(f, 200) for f in files) or "no file"
+
+
+def _suppressed(group: list[Finding]) -> list[str]:
+    """A rule's suppressed findings for a review: each reason with the places it is for.
+    When one reason stood for them all, reviews held it against places it wasn't about."""
+    by_reason: dict[tuple[str | None, str | None], list[Finding]] = {}
+    for f in group:
+        by_reason.setdefault((f.suppression_reason, f.suppression_note), []).append(f)
+    reasons = sorted(by_reason.values(), key=len, reverse=True)
+
+    def why(places: list[Finding]) -> str:
+        f = places[0]
+        return f"in {_where(places)}, as {f.suppression_reason}: {clean(f.suppression_note, 200)}"
+
+    f = group[0]
+    rule = (f"- [{f.severity}] {clean(f.title, 200)} ({f.scanner}, {clean(f.rule_id, 200)}): "
+            f"{_plural(len(group), 'place')}")  # fmt: skip
+    if len(reasons) == 1:
+        return [f"{rule}, {why(group)}"]
+    lines = [f"{rule}, for {len(reasons)} reasons"]
+    lines += [f"  - {len(places)} {why(places)}" for places in reasons[:MAX_REASONS]]
+    if rest := reasons[MAX_REASONS:]:
+        lines.append(f"  - {sum(map(len, rest))} more, for "
+                     f"{_plural(len(rest), 'other reason')}")  # fmt: skip
+    return lines
+
+
 def _plural(n: float, word: str) -> str:
     return f"{n} {word}{'' if n == 1 else 's'}"
 
@@ -815,13 +852,10 @@ def _by_rule(found: list[Finding], texts: Texts, *, scored: bool) -> list[str]:
         lines.append("")
         lines.append(f"Suppressed by the person, so not counted: "
                      f"{_plural(sum(map(len, hidden.values())), 'finding')} under "
-                     f"{_plural(len(hidden), 'rule')}.")  # fmt: skip
-        for (scanner, rule_id), group in sorted(hidden.items(), key=lambda kv: -len(kv[1]))[
-                :MAX_SUPPRESSED]:  # fmt: skip
-            f = group[0]
-            lines.append(f"- [{f.severity}] {clean(f.title, 200)} ({scanner}, "
-                         f"{clean(rule_id, 200)}): {_plural(len(group), 'place')}, as "
-                         f"{f.suppression_reason}: {clean(f.suppression_note, 200)}")  # fmt: skip
+                     f"{_plural(len(hidden), 'rule')}. A reason is only about the places it "
+                     "is given for.")  # fmt: skip
+        for group in sorted(hidden.values(), key=len, reverse=True)[:MAX_SUPPRESSED]:
+            lines.extend(_suppressed(group))
     return lines
 
 
