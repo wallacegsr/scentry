@@ -133,5 +133,7 @@ queued, asks OSV again about the packages each installed and offered version res
 which Barkley keeps in its store on the runner's `/cache` volume. That fetches no code
 and asks GitHub nothing; it takes seconds. When the advisories changed, the result is a
 new scan tagged **advisories re-checked**, compared with the scan it re-checked. A scan
-page has **Check advisories again** to do it on the runner's next idle moment. Scans
-made before this existed aren't in Barkley's store, so they wait for their rescan.
+page has **Check advisories again** to do it on the runner's next idle moment. An app
+Barkley kept no package list for (it has no packages, or too long a list) has nothing to
+ask about: its scan page says so, and it waits for its rescan. So do scans that aren't in
+Barkley's store, such as those made before this existed.

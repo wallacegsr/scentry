@@ -174,7 +174,8 @@ class Scan(Base):
     kind: Mapped[str] = mapped_column(String(10), default="scan", server_default="scan")
     recheck_of: Mapped[int | None] = mapped_column(default=None)
     # The same scan in Barkley's own store on the runner, which keeps the packages it
-    # resolved: what an advisory re-check asks about. None: can't be re-checked.
+    # resolved: what an advisory re-check asks about. None: can't be re-checked
+    # (advisories_error says why, when a re-check found that out).
     barkley_id: Mapped[int | None] = mapped_column(default=None)
     advisories_checked_at: Mapped[datetime.datetime | None] = mapped_column(default=None)
     advisories_next_at: Mapped[datetime.datetime | None] = mapped_column(default=None)

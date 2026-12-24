@@ -217,7 +217,7 @@ def compare(old: dict, new: dict, work: Path, timeout: int) -> dict:
 
 @dataclass
 class Recheck:
-    state: str  # same | changed | error
+    state: str  # same | changed | nothing (to ask about: asking later won't help) | error
     detail: str = ""
     report: dict | None = None  # changed: the new report
     barkley_id: int | None = None  # changed: the new report in Barkley's store
@@ -249,7 +249,8 @@ def recheck(store: str, barkley_id: int, work: Path, timeout: int) -> Recheck:
         return Recheck("changed", report=kept(report), barkley_id=result.get("barkley_id"))
     if state == "same":
         return Recheck("same")
-    return Recheck("error", sarif.clean(result.get("detail") or "unknown", 300))
+    return Recheck("nothing" if state == "nothing" else "error",
+                   sarif.clean(result.get("detail") or "unknown", 300))  # fmt: skip
 
 
 PLAIN_VERSION = 1

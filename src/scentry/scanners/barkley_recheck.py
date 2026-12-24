@@ -5,6 +5,7 @@ Standalone on purpose: it imports nothing from Scentry, which isn't installed in
 Barkley's environment. Writes one JSON object to OUT:
   {"state": "same"}
   {"state": "changed", "barkley_id": N, "report": {...}}  (saved as a new stored scan)
+  {"state": "nothing", "detail": "..."}  (it can't be asked about, now or later)
   {"state": "error", "detail": "..."}
 """
 
@@ -32,10 +33,11 @@ def check(store_path: str, scan_id: int) -> dict:
     store = Store(store_path)
     row = store.get(scan_id)
     if row is None:
-        return {"state": "error", "detail": f"Barkley's store has no scan #{scan_id}"}
+        return {"state": "nothing", "detail": "Barkley's store no longer has the scan"}
     inputs = store.inputs(scan_id)
     if inputs is None:
-        return {"state": "error", "detail": "the scan kept no package list to ask about"}
+        return {"state": "nothing", "detail": "Barkley kept no list of its packages (it has "
+                "none, or the list was too large to keep)"}  # fmt: skip
     report = store.report(scan_id)
     try:
         new = recheck.recheck(report, inputs, scan_id, row.scanned_at)

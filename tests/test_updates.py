@@ -190,6 +190,9 @@ def test_recheck_runs_the_script_with_barkleys_python(tmp_path, monkeypatch):
     answer.update(state="error", detail="osv-scanner error: offline")
     got = barkley.recheck("/s.db", 7, tmp_path, 60)
     assert (got.state, got.detail) == ("error", "osv-scanner error: offline")
+    answer.update(state="nothing", detail="no list")
+    got = barkley.recheck("/s.db", 7, tmp_path, 60)
+    assert (got.state, got.detail) == ("nothing", "no list")
 
     monkeypatch.setattr(barkley, "barkley_python", lambda: None)
     assert barkley.recheck("/s.db", 7, tmp_path, 60).state == "error"
@@ -266,8 +269,10 @@ def test_the_script_uses_barkleys_recheck_and_store(tmp_path, monkeypatch):
     Store.outcome = RecheckError("osv-scanner couldn't reach OSV")
     assert answer() == {"state": "error", "detail": "osv-scanner couldn't reach OSV"}
     Store.has_inputs = False
-    assert answer()["state"] == "error"
-    assert answer(0)["detail"].startswith("Barkley's store has no scan")
+    got = answer()
+    assert got["state"] == "nothing" and "no list of its packages" in got["detail"]
+    got = answer(0)
+    assert got["state"] == "nothing" and "no longer has the scan" in got["detail"]
 
 
 # --- what an update changes ------------------------------------------------------------
@@ -491,6 +496,26 @@ def test_recheck_when_due_and_what_it_leaves(session, settings, compared, rechec
     assert worker.schedule_due(session, first.finished_at + datetime.timedelta(hours=169)) == 1
 
 
+def test_a_scan_with_nothing_to_ask_about_is_asked_once(session, settings, rechecks, caplog):
+    """An app without packages: no hour later has any, but its next scan may."""
+    asked, answers = rechecks
+    t = hacs(session, "1.0", "1.0")
+    first = run(session, settings, t, "1.0", FakeBarkley({"1.0": report(95)}, {"1.0": 7}))
+    answers.append(barkley.Recheck("nothing", "Barkley kept no list"))
+    when = utcnow() + 2 * DAY
+    assert updates.recheck_due(session, settings, when) is True and asked == [7]
+    session.refresh(first)
+    assert (first.barkley_id, first.advisories_next_at) == (None, None)
+    assert first.advisories_error == "Barkley kept no list"
+    assert first.advisories_checked_at is None  # OSV wasn't asked
+    assert not [r for r in caplog.records if r.levelname == "WARNING"]
+    assert updates.recheck_due(session, settings, when + 30 * DAY) is False and asked == [7]
+
+    run(session, settings, t, "1.0", FakeBarkley({"1.0": report(95)}, {"1.0": 8}))
+    answers.append(barkley.Recheck("same"))
+    assert updates.recheck_due(session, settings, when) is True and asked == [7, 8]
+
+
 def test_which_versions_are_rechecked(session, settings, rechecks):
     def asked_again():
         """Barkley's ids of the scans whose advisories are asked again, the first due first."""
@@ -687,6 +712,14 @@ def test_scan_page_shows_the_comparison_and_rechecks(tmp_path):
     with db.SessionLocal() as session:
         assert session.get(Scan, ids[0]).advisories_next_at <= utcnow()
     assert client.post(f"/scans/{ids[1]}/recheck", auth=auth).status_code == 404
+
+    with db.SessionLocal() as session:  # a re-check found that there's nothing to ask about
+        old = session.get(Scan, ids[0])
+        old.barkley_id, old.advisories_error = None, "Barkley kept <no> list"
+        session.commit()
+    page = client.get(f"/scans/{ids[0]}", auth=auth).text
+    assert "asked again before that: Barkley kept &lt;no&gt; list." in page
+    assert "Check advisories again" not in page and "couldn't ask" not in page
 
     assert "advisories re-checked" in client.get(f"/scans/{ids[2]}", auth=auth).text
     assert "advisories re-checked" in client.get(f"/targets/{tid}", auth=auth).text

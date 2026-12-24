@@ -128,6 +128,14 @@
     <p class="muted small">The runner asks OSV about this version's packages again once a day, when it has nothing else to do.</p>
   </div>
 </section>
+{% elif scan.advisories_error %}
+<section class="card" id="advisories">
+  <div class="card-head"><h2>Advisories</h2></div>
+  <div class="card-body">
+    <p class="small">Asked {{ when(scan.advisories_checked_at or scan.finished_at) }}; again with its next scan.</p>
+    <p class="muted small">They can't be asked again before that: {{ scan.advisories_error }}.</p>
+  </div>
+</section>
 {% endif %}
 
 {{ sections(app, scan, here=false) }}

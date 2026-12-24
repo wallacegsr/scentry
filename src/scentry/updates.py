@@ -183,6 +183,13 @@ def recheck(session: Session, base: Scan, settings: Settings,
         words = barkley.plain(res.report, work, settings.scanner_timeout) if res.report else None
         rd = (barkley.readings(res.report, work, settings.scanner_timeout, settings.ha_network)
               if res.report else None)  # fmt: skip
+    if res.state == "nothing":  # nor an hour or a day from now: only a new scan can tell
+        log.info("scan %s: advisories aren't asked again until the next scan: %s", base.id,
+                 res.detail)  # fmt: skip
+        base.barkley_id = base.advisories_next_at = None
+        base.advisories_error = res.detail
+        session.commit()
+        return None
     if res.state == "error":
         log.warning("scan %s: advisories couldn't be asked again: %s", base.id, res.detail)
         base.advisories_error, base.advisories_next_at = res.detail, now + RETRY
