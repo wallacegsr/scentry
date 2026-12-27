@@ -103,7 +103,7 @@ ARG TARGETARCH
 # Release binaries: bumping a version means updating its sha256 pair below, which
 # docker/update_scanners.py does (each night, as a pull request). gitleaks is built in its
 # own stage, above.
-ARG OSV_SCANNER_VERSION=2.7.1
+ARG OSV_SCANNER_VERSION=2.8.0
 ARG TRIVY_VERSION=0.77.0
 # The Python tools (Semgrep, Bandit, zizmor, Ruff, Barkley) are pinned in
 # docker/tools/<name>/, with everything they need in its uv.lock.
@@ -118,10 +118,10 @@ COPY --from=python314 /out/ /usr/local/
 RUN set -eu; \
     case "${TARGETARCH}" in \
       amd64) tv_arch=64bit; \
-        osv_sha=fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8; \
+        osv_sha=8ef2f8645e489d8801cfa658c6e7baca2a51e8972170a09e80bedd4ccb768494; \
         tv_sha=c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6 ;; \
       arm64) tv_arch=ARM64; \
-        osv_sha=983d22fbad9724514e3fcc6acc83b5fa64c5ffa6b0d9f510028f22c1b223ff81; \
+        osv_sha=ec0fa80a543d7d932b9dbc2e8dab5ccf683a10ca236dde51070509bb04a43f63; \
         tv_sha=fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595 ;; \
       *) echo "unsupported architecture '${TARGETARCH}'"; exit 1 ;; \
     esac; \
