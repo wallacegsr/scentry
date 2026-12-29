@@ -83,7 +83,7 @@ CMD ["scentry", "web"]
 # (Left: rardecode, whose fix gitleaks' archive library can't take yet. Archives are
 # only read with --max-archive-depth, which Scentry doesn't pass.)
 # Modules are checked against Go's checksum database (sum.golang.org) as they download.
-FROM --platform=$BUILDPLATFORM golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28 AS gitleaks
+FROM --platform=$BUILDPLATFORM golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50 AS gitleaks
 ARG TARGETOS
 ARG TARGETARCH
 ARG GITLEAKS_VERSION=8.30.1
