@@ -253,6 +253,26 @@ def test_openai_compatible():
     assert OpenAICompatible("http://lm/v1", "m", "", FakeHttp(Reply(404, None))).check() is None
 
 
+def test_reasoning_effort():
+    """Sent when set, each slot its own, and only by the openai provider."""
+    def body(n=1, **kw):
+        http = FakeHttp(openai_ok(json.dumps(ANSWER)))
+        p, _ = ai_providers.make(settings(**kw), n, http=http)
+        p.ask("s", "t", ai.FINDING_SCHEMA)
+        return http.calls[-1]["body"]
+
+    one = {"ai_provider": "openai", "ai_base_url": "http://lm/v1", "ai_model": "m"}
+    two = {"ai_2_provider": "openai", "ai_2_base_url": "http://lm/v1", "ai_2_model": "m"}
+    assert "reasoning_effort" not in body(**one)
+    assert body(**one, ai_reasoning_effort="high")["reasoning_effort"] == "high"
+    assert "reasoning_effort" not in body(2, **one, **two, ai_reasoning_effort="high")
+    assert body(2, **two, ai_2_reasoning_effort="low")["reasoning_effort"] == "low"
+    p, _ = ai_providers.make(settings(ai_provider="llamacpp", ai_reasoning_effort="high"))
+    assert p.effort == ""
+    with pytest.raises(ValueError, match="ai_reasoning_effort"):
+        settings(ai_reasoning_effort="hihg")
+
+
 def llama_props(n_ctx=32768):
     return Reply(200, {"default_generation_settings": {"n_ctx": n_ctx}, "total_slots": 1})
 

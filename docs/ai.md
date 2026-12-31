@@ -96,6 +96,13 @@ SCENTRY_AI_MODEL=gemini-3.8-flash
 SCENTRY_AI_API_KEY=<your key>
 ```
 
+With the `openai` provider, `SCENTRY_AI_REASONING_EFFORT` (`none`, `minimal`, `low`,
+`medium`, `high`, `xhigh` or `max`) says how much a thinking model should think before it
+answers. It goes with each request, so a server shared with something else can keep a
+default of its own. Unset, nothing is sent; a server that doesn't take the value may turn
+the request down. More thinking takes longer: a local model may need a bigger
+`SCENTRY_AI_TIMEOUT`. The other providers don't use it.
+
 The key, or the model server's address, is given only to the **ai** container, which
 never touches scanned code. When the service starts it checks what it can without
 spending anything (for Ollama: that it answers and has the model; for llama.cpp: that it
@@ -135,9 +142,9 @@ and set only `SCENTRY_AI_PROVIDER=llamacpp`. Then:
 
 Up to three can be set up at once, for a second opinion: the first with the settings
 above, the others with the same ones numbered, `SCENTRY_AI_2_PROVIDER`, `_MODEL`,
-`_BASE_URL`, `_API_KEY` and `_DAILY_LIMIT` (and `SCENTRY_AI_3_…`). A slot is unused
-while its provider is empty. A second Claude model without a key of its own uses
-`SCENTRY_ANTHROPIC_API_KEY`.
+`_BASE_URL`, `_API_KEY`, `_DAILY_LIMIT` and `_REASONING_EFFORT` (and `SCENTRY_AI_3_…`).
+A slot is unused while its provider is empty. A second Claude model without a key of its
+own uses `SCENTRY_ANTHROPIC_API_KEY`.
 
 The buttons then become **Explain** and **Review** beside a menu of the models, which
 starts on the one last asked and offers *All models* too. Each model answers its own

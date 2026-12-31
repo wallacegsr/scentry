@@ -63,6 +63,9 @@ class SecretFiles(PydanticBaseSettingsSource):
         return found
 
 
+ReasoningEffort = Literal["", "none", "minimal", "low", "medium", "high", "xhigh", "max"]
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="SCENTRY_", env_file=".env", extra="ignore", env_ignore_empty=True,
@@ -195,6 +198,9 @@ class Settings(BaseSettings):
     # a hosted API turns down (overloaded, over a quota) counts too, as the API may count
     # it; one that can't reach it doesn't.
     ai_daily_limit: int = 50
+    # openai: how much the model is asked to think before it answers (reasoning_effort).
+    # Unset: not sent, as not every server takes it, and the server's own default holds.
+    ai_reasoning_effort: ReasoningEffort = ""
     # Up to two more models, set up the same way (SCENTRY_AI_2_PROVIDER and so on): the
     # portal then asks which one to explain with, and shows each one's answer. Unused while
     # its provider is empty. Each has its own daily limit; the context and timeout above
@@ -204,11 +210,13 @@ class Settings(BaseSettings):
     ai_2_base_url: str = ""
     ai_2_api_key: str = ""
     ai_2_daily_limit: int = 50
+    ai_2_reasoning_effort: ReasoningEffort = ""
     ai_3_provider: Literal["", "anthropic", "ollama", "llamacpp", "openai"] = ""
     ai_3_model: str = ""
     ai_3_base_url: str = ""
     ai_3_api_key: str = ""
     ai_3_daily_limit: int = 50
+    ai_3_reasoning_effort: ReasoningEffort = ""
     # Review each new scan without being asked: "off", "all" (every model set up), or one
     # model, by its number (1, 2, 3). A target can say otherwise in its settings. A scan
     # whose result is the same as the one before, which was reviewed, isn't reviewed again.

@@ -128,6 +128,7 @@ class Slot:
     key: str
     key_var: str  # the variable the key came from, for messages about it
     daily_limit: int
+    effort: str = ""  # openai: the reasoning_effort to ask for; "" sends none
 
     def var(self, name: str) -> str:
         """A setting's environment variable, as messages name it."""
@@ -149,7 +150,9 @@ class Slot:
             claude = (settings.anthropic_api_key, "SCENTRY_ANTHROPIC_API_KEY")
             keys = [claude, *keys] if n == 1 else [*keys, claude]
         key, key_var = next(((k.strip(), v) for k, v in keys if k.strip()), ("", keys[0][1]))
-        return cls(n, provider, model.strip(), url.strip(), key, key_var, limit)
+        effort = (settings.ai_reasoning_effort if n == 1
+                  else getattr(settings, f"ai_{n}_reasoning_effort"))  # fmt: skip
+        return cls(n, provider, model.strip(), url.strip(), key, key_var, limit, effort)
 
 
 _LOCAL_SUFFIXES = (".local", ".lan", ".internal", ".home.arpa", ".localhost", ".localdomain")
@@ -225,7 +228,7 @@ def _make(settings: Settings, n: int, client, http) -> tuple[Provider | None, st
         return Ollama(url, model, settings.ai_context, http), ""
     if kind == "llamacpp":
         return LlamaCpp(url, model, s.key, http, s.key_var, s.var("MODEL")), ""
-    return OpenAICompatible(url, model, s.key, http, s.key_var), ""
+    return OpenAICompatible(url, model, s.key, http, s.key_var, s.effort), ""
 
 
 # --- answers ----------------------------------------------------------------------------
@@ -723,8 +726,9 @@ class OpenAICompatible:
     stream = False  # a hosted API answers in good time
 
     def __init__(self, url: str, model: str, key: str, http: Callable[..., Reply],
-                 key_var: str = "SCENTRY_AI_API_KEY"):  # fmt: skip
+                 key_var: str = "SCENTRY_AI_API_KEY", effort: str = ""):  # fmt: skip
         self.url, self.model, self.http, self.key_var = url, model, http, key_var
+        self.effort = effort
         self.headers = {"Authorization": f"Bearer {key}"} if key else {}
 
     def check(self) -> str | None:
@@ -765,6 +769,8 @@ class OpenAICompatible:
                          {"role": "user", "content": text}],
             "response_format": answer_format,
         }  # fmt: skip
+        if self.effort:
+            body["reasoning_effort"] = self.effort
         if self.stream:
             body |= {"stream": True, "stream_options": {"include_usage": True}}
         return self.http("POST", f"{self.url}/chat/completions", body, headers=self.headers,
